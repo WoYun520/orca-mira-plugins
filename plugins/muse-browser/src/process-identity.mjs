@@ -67,10 +67,15 @@ function escapeRegExp(s) {
  */
 export function commandLineMatchesProfile(commandLine, profileDir) {
   if (typeof commandLine !== 'string' || !commandLine || !profileDir) return false
+  const raw = String(profileDir).replace(/[\\/]+$/, '')
   const dir = resolve(String(profileDir)).replace(/[\\/]+$/, '')
-  const candidates = new Set([dir, dir + '/'])
+  // The resolved spelling and the one the command line actually carries: on
+  // Windows resolve() rewrites a POSIX-style absolute path onto the current
+  // drive, so the raw spelling is a candidate too.
+  const candidates = new Set([dir, dir + '/', raw, raw + '/'])
   if (process.platform === 'win32') candidates.add(dir.replace(/\//g, '\\'))
   for (const c of candidates) {
+    if (!c) continue
     const q = escapeRegExp(c)
     const forms = [`--user-data-dir=${q}`, `--user-data-dir="${q}"`, `--user-data-dir='${q}'`, `"--user-data-dir=${q}"`]
     const re = new RegExp(`(?:^|\\s)(?:${forms.join('|')})(?=\\s|$)`)

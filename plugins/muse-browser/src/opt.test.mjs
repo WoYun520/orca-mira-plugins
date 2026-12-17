@@ -12,6 +12,12 @@ import { CdpSession, createHeadlessBrowser } from './headless-browser.mjs'
 function noSpawn(bin) {
   throw new Error(`test tried to start a real browser: ${bin}`)
 }
+
+// A binary that exists on every platform for the fake spawns below: on
+// Windows /bin/sh does not, and the binary resolver insists on existsSync.
+function fakeChromeBin() {
+  return process.platform === 'win32' ? process.execPath : '/bin/sh'
+}
 import { createMuseBridge } from './muse-bridge.mjs'
 import { createMcpHandler } from './mcp-server.mjs'
 import { resolvePaths } from './paths.mjs'
@@ -193,9 +199,11 @@ test('paths: data dir, downloads and media cache follow MUSE_BROWSER_DATA_DIR / 
     process.env.MUSE_DOWNLOAD_DIR = '/Volumes/ext/dl'
     const p = resolvePaths()
     assert.equal(p.dataDir, '/Volumes/ext/muse-data')
-    assert.equal(p.chromeProfileDir, '/Volumes/ext/muse-data/chrome-profile')
-    assert.equal(p.mediaCacheDir, '/Volumes/ext/muse-data/media-cache')
-    assert.equal(p.tmpDir, '/Volumes/ext/muse-data/tmp')
+    // join(): the separators are the platform's own (a Windows build spells
+    // the same volume with backslashes).
+    assert.equal(p.chromeProfileDir, join('/Volumes/ext/muse-data', 'chrome-profile'))
+    assert.equal(p.mediaCacheDir, join('/Volumes/ext/muse-data', 'media-cache'))
+    assert.equal(p.tmpDir, join('/Volumes/ext/muse-data', 'tmp'))
     assert.equal(p.downloadDir, '/Volumes/ext/dl')
     assert.ok(!p.mediaCacheDir.startsWith('/var/') && !p.mediaCacheDir.startsWith('/tmp'))
   } finally {
@@ -759,7 +767,7 @@ test('cold start of a previously logged-in engine waits for the signed-in UI bef
   }
   try {
     writeFileSync(join(dir, 'headless-ready.json'), JSON.stringify({ loggedIn: true }))
-    await withEnv({ MUSE_CHROME_BIN: '/bin/sh', MUSE_BROWSER_LANG: undefined }, async () => {
+    await withEnv({ MUSE_CHROME_BIN: fakeChromeBin(), MUSE_BROWSER_LANG: undefined }, async () => {
       const hb = createHeadlessBrowser({ dataDir: dir, idleReapMs: 0, cdpIdleCloseMs: 0, coldStartReadyMs: 5000, spawn: fakeSpawn, log: () => {} })
       const r = await hb.evaluate('x')
       assert.equal(r.value, 'ok')
@@ -824,7 +832,7 @@ test('a second caller attaching during a cold start waits too; a reused port aft
         return { pid: 0, on() {}, unref() {}, kill() {} }
       },
     })
-    await withEnv({ MUSE_CHROME_BIN: '/bin/sh' }, async () => {
+    await withEnv({ MUSE_CHROME_BIN: fakeChromeBin() }, async () => {
       await assert.rejects(() => hb3.evaluate('x'), /端口被占用|不可用/)
     })
     assert.equal(spawnedCount, 1)
