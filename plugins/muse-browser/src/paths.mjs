@@ -6,7 +6,8 @@
 //   dataDir:     $MUSE_BROWSER_DATA_DIR  >  ~/.config/orca-muse-browser/config.json {"dataDir"}
 //                >  ~/.config/orca-muse-browser
 //   downloadDir: $MUSE_DOWNLOAD_DIR  >  config.json {"downloadDir"}  >  ~/Downloads
-//   webhookUrl:  $MUSE_WEBHOOK_URL  >  config.json {"webhookUrl"}  >  '' (feature off)
+//   orcaNotify:  $MUSE_ORCA_NOTIFY_CHAT  >  config.json {"orcaNotify":{"chatId"}};
+//                $MUSE_ORCA_NOTIFY_ENABLED  >  config.json {"orcaNotify":{"enabled"}}
 //   mediaCacheDir: <dataDir>/media-cache        (was: os.tmpdir()/orca-muse-browser-media)
 //   chromeCacheDir: <dataDir>/chrome-cache      (Chrome's disk cache, size-capped)
 //   tmpDir: <dataDir>/tmp                       (TMPDIR for the browser process)
@@ -72,12 +73,21 @@ export function resolveProxyServer() {
   return String(readConfig().proxyServer || '').trim()
 }
 
-// URL that receives the reply webhook (one POST per finished Assistant
-// reply). Empty string means the feature stays off: no request is ever made.
-export function resolveWebhookUrl() {
-  const env = String(process.env.MUSE_WEBHOOK_URL || '').trim()
-  if (env) return env
-  return String(readConfig().webhookUrl || '').trim()
+// Orca chat that receives the reply notifications (one question-style message
+// per finished Assistant reply, sent by spawning the local orca CLI). Active
+// only when BOTH halves are set: an enabled flag and a non-empty chat id.
+// The environment overrides the file for either half; nothing configured
+// means the feature stays off and no spawn is ever made.
+export function resolveOrcaNotify() {
+  const raw = readConfig().orcaNotify
+  const cfg = raw && typeof raw === 'object' ? raw : {}
+  const envChat = String(process.env.MUSE_ORCA_NOTIFY_CHAT || '').trim()
+  const envEnabled = String(process.env.MUSE_ORCA_NOTIFY_ENABLED || '').trim()
+  const chatId = envChat || String(cfg.chatId || '').trim()
+  // Any spelling counts as on except an explicit off-word; the file form must
+  // say true exactly.
+  const enabled = envEnabled ? !/^(0|false|off|no)$/i.test(envEnabled) : cfg.enabled === true
+  return { enabled, chatId }
 }
 
 export function resolvePaths() {
@@ -85,7 +95,7 @@ export function resolvePaths() {
   return {
     dataDir,
     proxyServer: resolveProxyServer(),
-    webhookUrl: resolveWebhookUrl(),
+    orcaNotify: resolveOrcaNotify(),
     configDir: CONFIG_DIR,
     downloadDir: resolveDownloadDir(),
     mediaCacheDir: join(dataDir, 'media-cache'),
