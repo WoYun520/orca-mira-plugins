@@ -9,4 +9,5 @@
 - **右侧边栏直聊（`Cmd+Shift+M`）+ 主区双栏大屏（`⤢` `.musechat`）**：完整同步 Main chat 与全部历史线程、3.5 秒轻量自动同步、新建对话与流式回复。
 - **对话内嵌视频、图片与 `sandbox://` 文件**：自动截取封面、点击面板内直接播放（HEVC 自动转 H.264 兼容播放）、安全后缀白名单系统打开与一键保存到 `~/Downloads/Muse` / `~/Downloads/视频`。
 - **一键派发给 Orca + 内置 MCP 服务器（`muse-browser`）**：暴露 `muse_status`、`muse_list_chats`、`muse_read_chat`、`muse_ask`、`muse_read_file`（写入严格限定在 `~/Downloads/Muse` 内）。
+- **回復 Webhook 推送**：一則 Assistant 回復完成時，向可配置 URL POST 一條 JSON（字段：`source` 固定 `muse-browser`、`sessionId`、`messageId`、`ts`、`text`），外部 automation 可即時订閱回復、無需輪詢。URL 取自環境變量 `MUSE_WEBHOOK_URL` 或 `~/.config/orca-muse-browser/config.json` 的 `webhookUrl`，未設置即完全停用；推送非阻塞（timeout ≤ 10 秒、失敗只記日志不重試），不影响回復主流程。
 - **低开销优化与安全加固（`v0.8.0`，吸收自 MIT 社区衍生版 [`ccyet/orca-grok-muse-plugins`](https://github.com/ccyet/orca-grok-muse-plugins)）**：持久 CDP 连接 + 页面内等待（单次 IPC 传输从 857 KB 降到 ~20 KB）、面板无变更同步从 21.9 KB 降到 221 B、无头浏览器空闲 10 分钟自动回收（~300 MB → 0 MB）、支持在 `~/.config/orca-muse-browser/config.json` 中配置 `dataDir` / `downloadDir` / `proxyServer` 将缓存与 profile 整体移到外置盘。

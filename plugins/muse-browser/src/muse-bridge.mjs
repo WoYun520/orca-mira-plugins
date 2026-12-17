@@ -4,6 +4,7 @@ import { basename, dirname } from 'node:path'
 import { createChromeOpenCliBrowser } from './chrome-opencli-browser.mjs'
 import { createHeadlessBrowser } from './headless-browser.mjs'
 import { PAGE_DOM_SOURCE } from './page-dom.mjs'
+import { pushReplyWebhook } from './webhook.mjs'
 
 const MUSE_ORIGIN = process.env.MUSE_ORIGIN || 'https://muse.ai'
 const MUSE_ORIGIN_EXACT = (() => {
@@ -1065,6 +1066,16 @@ export function createMuseBridge(options = {}) {
           messages,
         }
         if (!latestText) out.error = '等待 Muse 回复超时（已发送，请稍后刷新查看）'
+        if (done && latestText) {
+          // Reply webhook on the existing completion detection: one
+          // non-blocking POST per finished Assistant reply. With no URL
+          // configured nothing happens at all; a failed delivery is logged
+          // only and never touches the result above.
+          void pushReplyWebhook(
+            { sessionId: activeSessionId, messageId: finalMessage?.id || null, text: latestText },
+            { log: options.log },
+          )
+        }
         return out
       })
     },

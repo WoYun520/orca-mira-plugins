@@ -6,6 +6,7 @@
 //   dataDir:     $MUSE_BROWSER_DATA_DIR  >  ~/.config/orca-muse-browser/config.json {"dataDir"}
 //                >  ~/.config/orca-muse-browser
 //   downloadDir: $MUSE_DOWNLOAD_DIR  >  config.json {"downloadDir"}  >  ~/Downloads
+//   webhookUrl:  $MUSE_WEBHOOK_URL  >  config.json {"webhookUrl"}  >  '' (feature off)
 //   mediaCacheDir: <dataDir>/media-cache        (was: os.tmpdir()/orca-muse-browser-media)
 //   chromeCacheDir: <dataDir>/chrome-cache      (Chrome's disk cache, size-capped)
 //   tmpDir: <dataDir>/tmp                       (TMPDIR for the browser process)
@@ -20,11 +21,16 @@ function configFile() {
   return process.env.MUSE_BROWSER_CONFIG_FILE || join(CONFIG_DIR, 'config.json')
 }
 
+// Cached per config path: MUSE_BROWSER_CONFIG_FILE lets tests (and callers)
+// point the reader at another file, and a rewritten file must be re-read.
 let configCache = null
+let configCachePath = null
 function readConfig() {
-  if (configCache) return configCache
+  const path = configFile()
+  if (configCache && path === configCachePath) return configCache
+  configCachePath = path
   try {
-    const raw = JSON.parse(readFileSync(configFile(), 'utf8'))
+    const raw = JSON.parse(readFileSync(path, 'utf8'))
     configCache = raw && typeof raw === 'object' ? raw : {}
   } catch {
     configCache = {}
@@ -66,11 +72,20 @@ export function resolveProxyServer() {
   return String(readConfig().proxyServer || '').trim()
 }
 
+// URL that receives the reply webhook (one POST per finished Assistant
+// reply). Empty string means the feature stays off: no request is ever made.
+export function resolveWebhookUrl() {
+  const env = String(process.env.MUSE_WEBHOOK_URL || '').trim()
+  if (env) return env
+  return String(readConfig().webhookUrl || '').trim()
+}
+
 export function resolvePaths() {
   const dataDir = resolveDataDir()
   return {
     dataDir,
     proxyServer: resolveProxyServer(),
+    webhookUrl: resolveWebhookUrl(),
     configDir: CONFIG_DIR,
     downloadDir: resolveDownloadDir(),
     mediaCacheDir: join(dataDir, 'media-cache'),
