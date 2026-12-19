@@ -6,6 +6,8 @@
 //   dataDir:     $MUSE_BROWSER_DATA_DIR  >  ~/.config/orca-muse-browser/config.json {"dataDir"}
 //                >  ~/.config/orca-muse-browser
 //   downloadDir: $MUSE_DOWNLOAD_DIR  >  config.json {"downloadDir"}  >  ~/Downloads
+//   orcaNotify:  $MUSE_ORCA_NOTIFY_CHAT  >  config.json {"orcaNotify":{"chatId"}};
+//                $MUSE_ORCA_NOTIFY_ENABLED  >  config.json {"orcaNotify":{"enabled"}}
 //   mediaCacheDir: <dataDir>/media-cache        (was: os.tmpdir()/orca-muse-browser-media)
 //   chromeCacheDir: <dataDir>/chrome-cache      (Chrome's disk cache, size-capped)
 //   tmpDir: <dataDir>/tmp                       (TMPDIR for the browser process)
@@ -20,11 +22,16 @@ function configFile() {
   return process.env.MUSE_BROWSER_CONFIG_FILE || join(CONFIG_DIR, 'config.json')
 }
 
+// Cached per config path: MUSE_BROWSER_CONFIG_FILE lets tests (and callers)
+// point the reader at another file, and a rewritten file must be re-read.
 let configCache = null
+let configCachePath = null
 function readConfig() {
-  if (configCache) return configCache
+  const path = configFile()
+  if (configCache && path === configCachePath) return configCache
+  configCachePath = path
   try {
-    const raw = JSON.parse(readFileSync(configFile(), 'utf8'))
+    const raw = JSON.parse(readFileSync(path, 'utf8'))
     configCache = raw && typeof raw === 'object' ? raw : {}
   } catch {
     configCache = {}
@@ -66,11 +73,29 @@ export function resolveProxyServer() {
   return String(readConfig().proxyServer || '').trim()
 }
 
+// Orca chat that receives the reply notifications (one question-style message
+// per finished Assistant reply, sent by spawning the local orca CLI). Active
+// only when BOTH halves are set: an enabled flag and a non-empty chat id.
+// The environment overrides the file for either half; nothing configured
+// means the feature stays off and no spawn is ever made.
+export function resolveOrcaNotify() {
+  const raw = readConfig().orcaNotify
+  const cfg = raw && typeof raw === 'object' ? raw : {}
+  const envChat = String(process.env.MUSE_ORCA_NOTIFY_CHAT || '').trim()
+  const envEnabled = String(process.env.MUSE_ORCA_NOTIFY_ENABLED || '').trim()
+  const chatId = envChat || String(cfg.chatId || '').trim()
+  // Any spelling counts as on except an explicit off-word; the file form must
+  // say true exactly.
+  const enabled = envEnabled ? !/^(0|false|off|no)$/i.test(envEnabled) : cfg.enabled === true
+  return { enabled, chatId }
+}
+
 export function resolvePaths() {
   const dataDir = resolveDataDir()
   return {
     dataDir,
     proxyServer: resolveProxyServer(),
+    orcaNotify: resolveOrcaNotify(),
     configDir: CONFIG_DIR,
     downloadDir: resolveDownloadDir(),
     mediaCacheDir: join(dataDir, 'media-cache'),

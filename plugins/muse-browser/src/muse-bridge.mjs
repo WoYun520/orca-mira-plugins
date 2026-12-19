@@ -4,6 +4,7 @@ import { basename, dirname } from 'node:path'
 import { createChromeOpenCliBrowser } from './chrome-opencli-browser.mjs'
 import { createHeadlessBrowser } from './headless-browser.mjs'
 import { PAGE_DOM_SOURCE } from './page-dom.mjs'
+import { pushReplyNotify } from './orca-notify.mjs'
 
 const MUSE_ORIGIN = process.env.MUSE_ORIGIN || 'https://muse.ai'
 const MUSE_ORIGIN_EXACT = (() => {
@@ -1390,6 +1391,16 @@ export function createMuseBridge(options = {}) {
           messages,
         }
         if (!latestText) out.error = '等待 Muse 回复超时（已发送，请稍后刷新查看）'
+        if (done && latestText) {
+          // Reply notify on the existing completion detection: one
+          // non-blocking orca-CLI spawn per finished Assistant reply. With
+          // no chat configured nothing happens at all; a failed send is
+          // logged only and never touches the result above.
+          void pushReplyNotify(
+            { sessionId: activeSessionId, messageId: finalMessage?.id || null, text: latestText },
+            { log: options.log },
+          )
+        }
         return out
       })
     },

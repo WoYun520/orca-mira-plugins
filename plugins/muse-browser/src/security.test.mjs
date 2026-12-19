@@ -19,8 +19,10 @@ import { reapEngine } from './reaper.mjs'
 import { resolveSafeSavePath, sanitizeFileName, writeFileAtomically } from './safe-path.mjs'
 
 function tempDir(prefix) {
-  // Canonical path: on macOS /var is a symlink to /private/var and the resolver returns real locations.
-  return realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), prefix)))
+  // Canonical path: on macOS /var is a symlink to /private/var and the resolver returns real locations;
+  // on Windows the .native form also expands 8.3 short names, which is what the async realpath in
+  // safe-path.mjs returns, so both spellings of the same folder compare equal.
+  return realpathSync.native(mkdtempSync(join(process.env.TMPDIR || tmpdir(), prefix)))
 }
 
 async function refusedWith(fn, code) {
@@ -31,6 +33,19 @@ async function refusedWith(fn, code) {
     return
   }
   assert.fail(`expected refusal ${code}`)
+}
+
+// Windows without Developer Mode refuses to create symlinks (EPERM). The
+// rules under test are platform-independent, so the symlink assertions skip
+// there instead of failing the whole folder.
+function trySymlink(target, path) {
+  try {
+    symlinkSync(target, path)
+    return true
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'UNKNOWN') return false
+    throw err
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -64,38 +79,46 @@ test('resolveSafeSavePath keeps every write inside the Muse folder', async () =>
 
   // Symlinks planted inside the folder must not redirect the write.
   mkdirSync(base, { recursive: true })
-  symlinkSync(outside, join(base, 'linkdir'))
-  await refusedWith(() => r('linkdir/x.txt'), 'SYMLINK')
+  const hasLinkdir = trySymlink(outside, join(base, 'linkdir'))
+  if (hasLinkdir) await refusedWith(() => r('linkdir/x.txt'), 'SYMLINK')
   writeFileSync(join(outside, 'target.txt'), 'victim')
-  symlinkSync(join(outside, 'target.txt'), join(base, 'linkfile.txt'))
-  await refusedWith(() => r('linkfile.txt'), 'SYMLINK')
+  const hasLinkfile = trySymlink(join(outside, 'target.txt'), join(base, 'linkfile.txt'))
+  if (hasLinkfile) await refusedWith(() => r('linkfile.txt'), 'SYMLINK')
   mkdirSync(join(base, 'realdir'))
   await refusedWith(() => r('realdir'), 'IS_DIRECTORY')
   writeFileSync(join(base, 'plain.txt'), 'x')
   await refusedWith(() => r('plain.txt/below.txt'), 'NOT_A_DIRECTORY')
   // The Muse folder itself must be a real directory; its parent (the configured
   // download folder) may be a symlink, e.g. to an external disk.
-  symlinkSync(base, join(root, 'base-link'))
-  await refusedWith(() => resolveSafeSavePath({ baseDir: join(root, 'base-link'), requested: 'ok.txt', defaultName: 'x' }), 'SYMLINK')
-  symlinkSync(join(root, 'Downloads'), join(root, 'dl-link'))
-  const viaParentLink = await resolveSafeSavePath({ baseDir: join(root, 'dl-link', 'Muse'), requested: 'ok.txt', defaultName: 'x' })
-  assert.equal(viaParentLink, join(base, 'ok.txt'))
-  // The write that follows re-verifies against the base as configured (the symlinked spelling) and must succeed.
-  await writeFileAtomically(viaParentLink, Buffer.from('via link'), { baseDir: join(root, 'dl-link', 'Muse') })
-  assert.equal(readFileSync(join(base, 'ok.txt'), 'utf8'), 'via link')
+  if (trySymlink(base, join(root, 'base-link'))) {
+    await refusedWith(() => resolveSafeSavePath({ baseDir: join(root, 'base-link'), requested: 'ok.txt', defaultName: 'x' }), 'SYMLINK')
+  }
+  if (trySymlink(join(root, 'Downloads'), join(root, 'dl-link'))) {
+    const viaParentLink = await resolveSafeSavePath({ baseDir: join(root, 'dl-link', 'Muse'), requested: 'ok.txt', defaultName: 'x' })
+    assert.equal(viaParentLink, join(base, 'ok.txt'))
+    // The write that follows re-verifies against the base as configured (the symlinked spelling) and must succeed.
+    await writeFileAtomically(viaParentLink, Buffer.from('via link'), { baseDir: join(root, 'dl-link', 'Muse') })
+    assert.equal(readFileSync(join(base, 'ok.txt'), 'utf8'), 'via link')
+  }
 
   // Names that are devices, streams or ambiguous on Windows are refused everywhere.
-  for (const name of ['con', 'CON.txt', 'lpt1.md', 'COM\u00b9', 'lpt\u00b2.txt', 'a:b.txt', 'name.', 'sub /x.txt', 'x\u0007y', 'q?.txt', 'sub/aux/x.txt']) {
+  for (const name of ['con', 'CON.txt', 'lpt1.md', 'COM\u00b9', 'lpt\u00b2.txt', 'name.', 'sub /x.txt', 'x\u0007y', 'q?.txt', 'sub/aux/x.txt']) {
     await refusedWith(() => r(name), 'BAD_NAME')
   }
+  // A colon is the drive separator on Windows, so "a:b.txt" resolves as a
+  // drive-relative path outside the folder and is refused as OUTSIDE_SAVE_DIR;
+  // elsewhere the colon itself is the bad character.
+  await refusedWith(() => r('a:b.txt'), process.platform === 'win32' ? 'OUTSIDE_SAVE_DIR' : 'BAD_NAME')
   assert.equal(await r(undefined, 'con.txt'), join(base, 'muse-file'), 'a reserved default name falls back')
 
   // writeFileAtomically: never opens the target path itself. A symlink at the
   // target is refused; a hard link to an outside file is replaced, not truncated.
   await writeFileAtomically(join(base, 'new.txt'), Buffer.from('hello'), { baseDir: base })
   assert.equal(readFileSync(join(base, 'new.txt'), 'utf8'), 'hello')
-  await refusedWith(() => writeFileAtomically(join(base, 'linkfile.txt'), Buffer.from('pwned'), { baseDir: base }), 'SYMLINK')
-  assert.equal(readFileSync(join(outside, 'target.txt'), 'utf8'), 'victim', 'the symlink target was not touched')
+  if (hasLinkfile) {
+    await refusedWith(() => writeFileAtomically(join(base, 'linkfile.txt'), Buffer.from('pwned'), { baseDir: base }), 'SYMLINK')
+    assert.equal(readFileSync(join(outside, 'target.txt'), 'utf8'), 'victim', 'the symlink target was not touched')
+  }
   writeFileSync(join(outside, 'shared.txt'), 'original')
   linkSync(join(outside, 'shared.txt'), join(base, 'hard.txt'))
   await writeFileAtomically(join(base, 'hard.txt'), Buffer.from('replaced'), { baseDir: base })
@@ -103,7 +126,9 @@ test('resolveSafeSavePath keeps every write inside the Muse folder', async () =>
   assert.equal(readFileSync(join(base, 'hard.txt'), 'utf8'), 'replaced')
   await refusedWith(() => writeFileAtomically(join(base, 'realdir'), Buffer.from('x'), { baseDir: base }), 'IS_DIRECTORY')
   await refusedWith(() => writeFileAtomically(join(outside, 'x.txt'), Buffer.from('x'), { baseDir: base }), 'OUTSIDE_SAVE_DIR')
-  await refusedWith(() => writeFileAtomically(join(base, 'linkdir', 'x.txt'), Buffer.from('x'), { baseDir: base }), 'SYMLINK')
+  if (hasLinkdir) {
+    await refusedWith(() => writeFileAtomically(join(base, 'linkdir', 'x.txt'), Buffer.from('x'), { baseDir: base }), 'SYMLINK')
+  }
   assert.equal(readdirNoParts(base), true, 'no temp .part files left behind')
 
   assert.equal(sanitizeFileName('../../x.md'), 'x.md')
@@ -153,11 +178,12 @@ test('muse_read_file refuses traversal, outside paths and symlinks before touchi
     assert.ok(/savePath 不可用/.test(r.content[0].text), savePath)
   }
   mkdirSync(saveDir, { recursive: true })
-  symlinkSync(outside, join(saveDir, 'link'))
-  const viaLink = await call({ sandboxPath: 'workspace/a.txt', savePath: 'link/x.txt' })
-  assert.equal(viaLink.isError, true)
+  if (trySymlink(outside, join(saveDir, 'link'))) {
+    const viaLink = await call({ sandboxPath: 'workspace/a.txt', savePath: 'link/x.txt' })
+    assert.equal(viaLink.isError, true)
+    assert.equal(existsSync(join(outside, 'x.txt')), false)
+  }
   assert.equal(writes.length, 2, 'the bridge never saw a refused path')
-  assert.equal(existsSync(join(outside, 'x.txt')), false)
 
   // Even a traversal hidden in the sandbox file name lands inside the folder.
   const tricky = await call({ sandboxPath: 'sandbox://workspace/../../../etc/passwd' })
@@ -227,7 +253,10 @@ test('identifyPid tells ours / foreign / gone / unknown apart and never throws',
   assert.equal(await identifyPid(process.pid, [p]), 'foreign')
   assert.equal((await processCommandLine(2147483647)).status, 'gone')
   assert.equal(await identifyPid(2147483647, [p]), 'gone')
-  assert.deepEqual(engineProfileDirs('/data/x'), ['/data/x/chrome-profile', '/data/x/chrome-profile-shell'])
+  const derived = engineProfileDirs('/data/x')
+  assert.equal(derived.length, 2)
+  assert.ok(derived[0].endsWith('chrome-profile'), 'the standard engine profile')
+  assert.equal(derived[1], derived[0] + '-shell', 'the shell profile sits next to it')
   assert.equal(browserInstanceId('ws://127.0.0.1:9222/devtools/browser/0a1b2c3d-4e5f-6789-abcd-ef0123456789'), '0a1b2c3d-4e5f-6789-abcd-ef0123456789')
   assert.equal(browserInstanceId('ws://127.0.0.1:9222/devtools/page/T1'), '')
   assert.equal(browserInstanceId(undefined), '')
