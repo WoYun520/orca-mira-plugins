@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { constants as fsConstants } from 'node:fs'
 import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -12,7 +12,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { createMuseBridge, type MuseBridge } from './muse-bridge.mjs'
 import { decideOpenAction } from './open-policy.mjs'
 import { CONFIG_DIR as DEFAULT_CONFIG_DIR, resolvePaths } from './paths.mjs'
-import { resolveSafeSavePath, sanitizeFileName } from './safe-path.mjs'
+import { resolveSafeSavePath, sanitizeFileName, writeFileAtomically } from './safe-path.mjs'
 import type { MuseBootstrapResult, MuseEnginePref, MuseHistoryResult, MuseSendResult, MuseSyncResult, OrcaDispatchTargets, DispatchChat } from './protocol'
 
 const execFileAsync = promisify(execFile)
@@ -33,7 +33,8 @@ const DEFAULT_CHUNK_BYTES = 36 * 1024 // 36 KiB raw -> 48 KiB base64 (safely und
 const HOST_PROMPT_MAX = 4000
 // Past this, a local dispatch hands the agent a file instead of a huge argv.
 const LOCAL_PROMPT_MAX = 12000
-const DISPATCH_AGENTS = ['claude', 'codex', 'antigravity', 'gemini', 'opencode']
+const DISPATCH_AGENTS = ['antigravity', 'claude', 'codex', 'gemini', 'opencode']
+const AGENT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i
 const TEXT_EXTS = new Set(['.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.csv', '.html', '.py', '.js', '.ts', '.css', '.sql', '.xml'])
 
 export interface DispatchAttachment { label?: string; name?: string; path: string; mimeType?: string; size?: number }
@@ -65,6 +66,17 @@ export function clipPrompt(prompt: string, max: number, whereFull: string): stri
   if (prompt.length <= max) return prompt
   const tail = `\n\n…（内容过长已截断，原文共 ${prompt.length} 字${whereFull ? `；完整内容：${whereFull}` : ''}）`
   return prompt.slice(0, Math.max(0, max - tail.length)) + tail
+}
+
+// A long local prompt goes into a file the agent is asked to read.
+export async function spillPromptToFile(prompt: string, dlDir: string): Promise<string> {
+  const baseDir = join(dlDir, 'Muse')
+  await mkdir(baseDir, { recursive: true })
+  const dir = join(baseDir, 'dispatch')
+  const suffix = randomBytes(4).toString('hex')
+  const file = join(dir, `muse-dispatch-${new Date().toISOString().replace(/[:.]/g, '-')}-${suffix}.md`)
+  await writeFileAtomically(file, prompt, { baseDir })
+  return file
 }
 
 export type OrcaCliRunner = (args: string[], timeoutMs?: number) => Promise<{ ok: boolean; data?: any; code?: string }>
@@ -127,7 +139,7 @@ export function defaultOrcaCliRunner(args: string[], timeoutMs = 20000): Promise
         if (parsed && parsed.ok) { resolve({ ok: true, data: parsed }); return }
         resolve({ ok: false, data: parsed, code: parsed?.error?.code || 'ORCA_CLI_FAILED' })
       } catch {
-        resolve({ ok: code === 0, code: code === 0 ? undefined : 'ORCA_CLI_FAILED' })
+        resolve(code === 0 ? { ok: true } : { ok: false, code: 'ORCA_CLI_FAILED' })
       }
     })
   })
@@ -221,6 +233,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
 
   orca.panels.handle('muse.setEngine', async ({ enginePref }) => {
     const pref = await syncStoredEnginePref(enginePref)
+    await bridge.clearCache?.()
     if (pref === 'chrome') {
       // Stop idle headless process when user explicitly switches to daily Chrome to save memory
       void bridge.stopEngine().catch(() => {})
@@ -826,7 +839,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     const onPairedServer = Boolean(focused?.workspaceId && wsRes && !ws)
     const hostId = ws?.hostId ? String(ws.hostId) : onPairedServer ? '已配对的 Orca 服务器' : null
     const saved = await orca.storage.get('dispatchAgent').catch(() => null)
-    const agents = [...new Set([...DISPATCH_AGENTS, ...(agentsRes?.agents || []).map((a: any) => String(a?.agent || '')).filter((a: string) => /^[a-z0-9_-]{1,40}$/i.test(a))])]
+    const agents = [...new Set([...DISPATCH_AGENTS, ...(agentsRes?.agents || []).map((a: any) => String(a?.agent || '')).filter((a: string) => AGENT_NAME_RE.test(a))])]
     return {
       pairedServer: onPairedServer,
       workspaceId: focused?.workspaceId || null,
@@ -834,7 +847,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
       workspacePath: ws?.path || null,
       hostId,
       isRemote: Boolean(hostId && hostId !== 'local'),
-      agent: typeof saved === 'string' && saved ? saved : 'claude',
+      agent: typeof saved === 'string' && AGENT_NAME_RE.test(saved) ? saved : 'antigravity',
       agents,
       terminals,
     }
@@ -938,15 +951,6 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     return out
   }
 
-  // A long local prompt goes into a file the agent is asked to read.
-  async function spillPromptToFile(prompt: string): Promise<string> {
-    const dir = join(downloadDir(), 'Muse', 'dispatch')
-    await mkdir(dir, { recursive: true })
-    const file = join(dir, `muse-dispatch-${new Date().toISOString().replace(/[:.]/g, '-')}.md`)
-    await writeFile(file, prompt, 'utf8')
-    return file
-  }
-
   orca.panels.handle('muse.dispatch', async ({ text, note, mode, terminalId, chatId, workspaceId, workspacePath, attachments, agent }: any) => {
     const cleanReply = String(text || '').trim()
     const atts: DispatchAttachment[] = Array.isArray(attachments) ? attachments : []
@@ -963,14 +967,15 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     const files = await collectDispatchFiles(atts)
     let prompt = buildDispatchPrompt(cleanReply, String(note || ''), files, remote)
 
-    const chosenAgent = typeof agent === 'string' && /^[a-z0-9_-]{1,40}$/i.test(agent)
-      ? agent
-      : String((await orca.storage.get('dispatchAgent').catch(() => null)) || 'claude')
-    if (agent) void orca.storage.set('dispatchAgent', chosenAgent).catch(() => {})
+    const validArgAgent = typeof agent === 'string' && AGENT_NAME_RE.test(agent) ? agent : ''
+    const savedAgent = await orca.storage.get('dispatchAgent').catch(() => null)
+    const chosenAgent = validArgAgent
+      || (typeof savedAgent === 'string' && AGENT_NAME_RE.test(savedAgent) ? savedAgent : 'antigravity')
+    if (validArgAgent) void orca.storage.set('dispatchAgent', validArgAgent).catch(() => {})
 
     let spilled: string | null = null
     if (!remote && prompt.length > LOCAL_PROMPT_MAX) {
-      spilled = await spillPromptToFile(prompt).catch(() => null)
+      spilled = await spillPromptToFile(prompt, downloadDir()).catch(() => null)
       if (spilled) prompt = `${String(note || '').trim() || '请基于 Muse 的方案/内容继续执行。'}\n\n完整内容（含 Muse 生成的文件）在本机文件：${spilled}\n请先读取该文件再开始。`
     }
     const failed = files.filter((f) => f.error).map((f) => f.name)
@@ -996,7 +1001,9 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
           text: remote ? clipPrompt(prompt, LOCAL_PROMPT_MAX, 'Muse 对话原文') : prompt,
           enter: true,
         })
-        return { ok: Boolean(res?.accepted), note: notes.join('，'), error: res?.accepted ? undefined : '终端没有接收' }
+        return res?.accepted
+          ? { ok: true, note: notes.join('，') }
+          : { ok: false, note: notes.join('，'), error: '终端没有接收' }
       }
       if (mode === 'existing') {
         const sessionId = String(chatId || '').replace(/^orca_session_id:/, '')

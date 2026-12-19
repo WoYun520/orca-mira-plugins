@@ -10,8 +10,8 @@
 - **对话内嵌视频、图片与 `sandbox://` 文件**：自动截取封面、点击面板内直接播放（HEVC 自动转 H.264 兼容播放）、安全后缀白名单系统打开与一键保存到 `~/Downloads/Muse` / `~/Downloads/视频`。
 - **一键派发给 Orca + 内置 MCP 服务器（`muse-browser`）**：暴露 `muse_status`、`muse_list_chats`、`muse_read_chat`、`muse_ask`、`muse_read_file`（写入严格限定在 `~/Downloads/Muse` 内）。
 - **低开销优化与安全加固（`v0.8.0`，吸收自 MIT 社区衍生版 [`ccyet/orca-grok-muse-plugins`](https://github.com/ccyet/orca-grok-muse-plugins)）**：持久 CDP 连接 + 页面内等待（单次 IPC 传输从 857 KB 降到 ~20 KB）、面板无变更同步从 21.9 KB 降到 221 B、无头浏览器空闲 10 分钟自动回收（~300 MB → 0 MB）、支持在 `~/.config/orca-muse-browser/config.json` 中配置 `dataDir` / `downloadDir` / `proxyServer` 将缓存与 profile 整体移到外置盘。
-- **对话秒开（`v0.8.3`）**：历史记录直接走 muse.ai 自己的只读 `chat.history` 请求，不再让后台页面跳转；最近 30 个对话后台预取，点开即显示；本地缓存 `<dataDir>/history-cache.json`（明文，登录失效或重新登录时自动清空）让面板在后台浏览器启动期间就能先显示内容。
-- **修复对话串台（`v0.8.4`）**：Muse 回复期间切到别的对话、或后台同步/刷新途中切换对话时，不再把其他对话的内容（含正在生成的回复）短暂显示在当前对话里，也不会把选中的对话悄悄拨回去。
-- **派发到已配对的远程 Orca（`v0.8.5`）**：当前工作区在另一台已配对的 Orca 服务器上（如 Mac，`orca environment list` 中可见）时，自动找到它所在的服务器，用 `orca agent launch --environment` 在那台机器上启动 Agent，不再报 “no workspace has this id”。
-- **派发到已有对话或新对话（`v0.8.6`）**：「派发给 Orca」菜单列出目标工作区里已打开的 Agent 对话（最近活跃的一个标为「当前对话」），可直接发进去（`orca agent send`，已配对的远程 Orca 上同样可用）；也可以像以前一样开一个新对话。
-- **远程 Orca 的终端（`v0.8.7`）**：目标工作区在已配对的远程 Orca（如 Mac）上时，派发菜单列出那台机器上的终端，内容用 `orca terminal send --environment` 发过去。
+- **交互卡片与文件附件、对话秒开与全路径派发（`v0.8.2`–`v0.8.8`，致谢 [@Exile008](https://github.com/Exile008) & [@hellmusic2021](https://github.com/hellmusic2021)）**：
+  - **交互卡片与文件附件**：自动解析 Muse 选项卡片（支持面板一键点选回复）与文件展示卡片（附件预览/保存、`sandbox://` 图片/视频内嵌展示），MCP `muse_read_chat` / `muse_ask` 同步返回 `attachments` 与 `choices`，纯附件回复不再误报超时。
+  - **对话秒开与缓存治理**：历史记录直走 `muse.ai` 只读 `chat.history` 接口、不再跳转后台页面；后台温和预取最近 20 个对话（并发 2）、本地缓存上限 40 个会话（`<dataDir>/history-cache.json`），登出或切换引擎时立即清盘；同时修复新建对话按钮定位与多对话切换串台。
+  - **派发到已有对话 / 新对话 / 远程配对 Orca 与远程终端**：「派发给 Orca」菜单支持直发已有活跃 Agent 对话（`orca agent send`）、新开对话（默认 `antigravity`，记住手动切换的 Agent），并自动发现已配对远程 Orca 服务器的工作区与终端（`orca agent launch/send --environment`、`orca terminal send --environment`）；超长本地派发自动走 `0o600` 原子写防符号链接落盘到 `<Downloads>/Muse/dispatch/`。
+  - **跨平台单测兼容**：全套单测在 macOS 与 Windows 均绿灯通过。

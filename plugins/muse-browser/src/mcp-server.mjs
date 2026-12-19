@@ -6,7 +6,7 @@ import { createMuseBridge } from './muse-bridge.mjs'
 import { resolveDownloadDir } from './paths.mjs'
 import { resolveSafeSavePath, sanitizeFileName } from './safe-path.mjs'
 
-const SERVER_INFO = { name: 'muse-browser', version: '0.7.1' }
+const SERVER_INFO = { name: 'muse-browser', version: '0.8.8' }
 const PROTOCOL_VERSION = '2024-11-05'
 const VERBOSE_DEFAULT = process.env.MUSE_MCP_VERBOSE === '1'
 const DEFAULT_MAX_CHARS = Number(process.env.MUSE_MAX_TEXT_CHARS || 4000)

@@ -16,7 +16,7 @@
 |---|---|---|---|---|
 | **Grok Bot (Unofficial)** (`v0.7.0`) | `woyun520.grok-bot-direct` | SDK 直连（`secrets:own` 钥匙串加密存储 + HMAC 双向本地桥）+ GBA 双引擎、HTTP 长连接池、0 子进程调用、`afterSeq` 增量省 Token、SSE 实时推送、剪贴板贴图、6 工具 MCP | 侧栏 + `.grokchat` 大屏 + MCP | 原生空间应用 + 全局 MCP |
 | **产物预览台** (`v0.3.0`) | `woyun520.artifact-stage` | 自动扫描项目与 AI 对话产物、打包懒加载防限流、大图 `sips` 高清快览、视频 `Blob URL` + H.264 转码、HTML Shadow DOM 安全渲染、一键发回对话改 | 侧栏 + `.artstage` 大屏 | 空间应用全能预览台（0 Token 视频/图片/HTML/MD + 系统打开） |
-| **Muse 双引擎版 (Unofficial)** (`v0.8.0`) | `woyun520.muse-browser` | 自动 / 日常 Chrome（免重登）/ 后台静默无头 Chrome 双引擎、持久 CDP 长连接（IPC 降 43×）、空闲 10 分钟自动回收内存、外置盘 `dataDir` 支持、中英文界面兼容、内嵌视频与 `sandbox://` 直拉、5 工具 MCP | 侧栏 + `.musechat` 大屏 + MCP | 空间应用联动台 + 全局 MCP（5 工具） |
+| **Muse 双引擎版 (Unofficial)** (`v0.8.8`) | `woyun520.muse-browser` | 自动 / 日常 Chrome（免重登）/ 后台静默无头 Chrome 双引擎、交互卡片与文件附件、对话秒开（`chat.history` 只读 + 本地缓存防串台）、派发到已有/新对话与远程配对 Orca / 远程终端、持久 CDP 长连接与空闲自动回收、5 工具 MCP | 侧栏 + `.musechat` 大屏 + MCP | 空间应用联动台 + 全局 MCP（5 工具） |
 | **空间清理台** (`v0.2.0`) | `woyun520.disk-cleaner` | 🟢 放心清（纯缓存）/ 🟡 建议确认（本地大模型、旧安装包、沉睡 `node_modules`）/ 🔴 大文件 Top 40 三档分级；默认移入废纸篓防误删 + 硬路径保护 + 4 工具 MCP | 侧栏 + `.diskclean` 大屏 + 状态栏 + MCP | 空间应用体检台 + 全局 MCP（4 安全工具） |
 | **微信 Bot (Unofficial)** (`v0.1.3`) | `woyun520.weixin-bot` | 基于腾讯 MIT 开源 iLink Bot 协议，侧栏扫码登录（`secrets:own` 加密存储）、手机微信 ↔ Orca 双向收发文字/截图/文件、一键派发或自动转交 Orca Bot + 4 工具推送 MCP | 侧栏 + `.wxchat` 大屏 + 状态栏 + MCP | 空间应用收发台 + 全局 MCP（4 推送工具） |
 | **Craft Flow (Google Flow 创作台 · 非官方)** (`v0.3.8`) | `woyun520.craft-flow` | 移植自 MIT 开源项目 [`ZSeven-W/craft-flow`](https://github.com/ZSeven-W/craft-flow)（零 npm 依赖）：双引擎登录式 Google Flow（`/image` & `/video` 斜杠直出 + 两步查价确认 + 7 天找回）、本机 Apple Vision 零积分 / Gemini API 4 层真 RGBA 自动拆层与 3D 爆炸视图、Scene Builder 时间轴 `ffmpeg` 混剪、活字 SVG 海报编辑器、Workflow Plaza（12 模块 + 8 套 Pack + SHA-256 审计门）与 17 工具 MCP | 侧栏 + `.gflow` 大屏 + 状态栏 + MCP | Orca 专属（含 17 工具标准 stdio MCP） |
@@ -113,5 +113,6 @@ orca plugin validate orca-catalog.json
 MIT — see [LICENSE](./LICENSE).
 
 - **`craft-flow` (`v0.3.8`) 移植自开源项目 [`ZSeven-W/craft-flow`](https://github.com/ZSeven-W/craft-flow)（MIT 协议）**，衷心致谢原作者 **Fini Yang（[@FiniYang](https://github.com/ZSeven-W)）**；完整上游 MIT 版权声明保留于 [`plugins/craft-flow/LICENSE`](./plugins/craft-flow/LICENSE)，原版与 Orca 移植版增强清单见 [`plugins/craft-flow/README.md`](./plugins/craft-flow/README.md)。
+- `muse-browser` (`v0.8.8`) 的交互卡片、对话秒开、防串台与已有对话/远程 Orca 派发由社区贡献者 [@Exile008](https://github.com/Exile008)（PR #9）贡献，Windows 单测兼容性修复由 [@hellmusic2021](https://github.com/hellmusic2021)（PR #8）贡献。
 - `grok-bot` (`v0.7.0`) 与 `muse-browser` (`v0.8.0`) 的低开销性能优化与安全加固代码吸收自社区 MIT 衍生版 [`ccyet/orca-grok-muse-plugins`](https://github.com/ccyet/orca-grok-muse-plugins)（致谢 [@ccyet](https://github.com/ccyet)）。
 - `grok-bot` 内嵌 SDK 来自 [`RongleCat/grok-bot-sdk`](https://github.com/RongleCat/grok-bot-sdk)（MIT）。

@@ -1160,3 +1160,85 @@ test('the cache file gives a first paint to a new process and is emptied on sign
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('attachment-only reply returns ok: true without a timeout error', async () => {
+  const runner = fakeRunner()
+  const orig = runner.evaluate
+  runner.evaluate = async (js) => {
+    if (js.includes('const before = new Set(')) {
+      return {
+        value: {
+          done: true,
+          text: '',
+          sessionId: 's-att',
+          isPrimary: false,
+          message: {
+            id: 'a-file-only',
+            role: 'assistant',
+            content: '',
+            presentations: [
+              {
+                presentationId: 'pres-1',
+                kind: 'file',
+                displayText: '分析报告',
+                data: { file: { path: 'sandbox://workspace/out/report.md', label: '分析报告', mime: 'text/markdown', byteLen: 512 } },
+              },
+            ],
+          },
+        },
+        page: {},
+      }
+    }
+    return orig(js)
+  }
+  const bridge = createMuseBridge({ headlessBrowser: runner, enginePref: 'headless', waitPollMs: 10, waitSegmentMs: 200 })
+  const res = await bridge.sendMessage({ sessionId: 's-att', text: '给我报告', includeMessages: false })
+  assert.equal(res.ok, true)
+  assert.equal(res.reply, null)
+  assert.equal(Object.prototype.hasOwnProperty.call(res, 'error'), false, 'attachment-only reply must not carry a timeout error')
+  assert.equal(res.messages.length, 1)
+  assert.equal(res.messages[0].attachments.length, 1)
+  assert.equal(res.messages[0].attachments[0].path, 'sandbox://workspace/out/report.md')
+})
+
+test('clearCache immediately flushes an empty cache file without waiting for the debounce timer, and histCache caps at 40 chats', async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR || process.env.TEMP || '/tmp', 'muse-clear-'))
+  const cacheFile = join(dir, 'history-cache.json')
+  try {
+    const manyChats = Array.from({ length: 50 }, (_, i) => [
+      `s-${i}`,
+      { raw: [{ id: `m-${i}`, role: 'assistant', content: `msg ${i}` }], updatedAt: 1000 + i, fetchedAt: 2000 + i },
+    ])
+    const manySessions = Array.from({ length: 50 }, (_, i) => ({
+      sessionId: `s-${i}`,
+      title: `Chat ${i}`,
+      isPrimary: i === 49,
+      pinned: false,
+      archived: false,
+      status: 'completed',
+      snippet: '',
+      unreadCount: 0,
+      createdAt: 1000 + i,
+      updatedAt: 1000 + i,
+      canSendMessages: true,
+    }))
+    writeFileSync(cacheFile, JSON.stringify({ v: 1, sessions: manySessions, chats: manyChats }))
+
+    const off = { evaluate: async () => { throw new Error('browser touched') } }
+    const bridge = createMuseBridge({ headlessBrowser: off, enginePref: 'headless', cacheFile })
+    const recent = await bridge.peek({ sessionId: 's-49' })
+    assert.equal(recent.messages.length, 1, 'newest chat kept within the 40-chat cap')
+    const evicted = await bridge.peek({ sessionId: 's-0' })
+    assert.equal(evicted.messages.length, 0, 'oldest chat beyond 40 is evicted')
+
+    const t0 = Date.now()
+    await bridge.clearCache()
+    const elapsed = Date.now() - t0
+    assert.ok(elapsed < 1000, `clearCache flushed immediately (${elapsed} ms)`)
+    const onDisk = JSON.parse(readFileSync(cacheFile, 'utf8'))
+    assert.equal(onDisk.sessions.length, 0)
+    assert.equal(onDisk.chats.length, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

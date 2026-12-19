@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +6,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { cleanMuseText, type MuseBridge } from './muse-bridge.mjs'
 import { createMcpHandler } from './mcp-server.mjs'
-import { registerWorkerHandlers, type OrcaCliRunner } from './worker'
+import { registerWorkerHandlers, spillPromptToFile, type OrcaCliRunner } from './worker'
 
 // Tests never write into ~/.config/orca-muse-browser: the workbench file goes to a throw-away folder.
 const TEST_CONFIG_DIR = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'muse-browser-test-'))
@@ -587,4 +587,118 @@ test('terminals of a workspace on a paired Orca server are listed and written to
   assert.ok(send.includes('--enter'))
   assert.match(send[send.indexOf('--text') + 1], /方案 G/)
   assert.equal(host.callsOf('terminal.sendText').length, 0, 'not sent to a local terminal')
+})
+
+test('local terminal dispatch returns strict JSON without undefined error field', async () => {
+  const handlers = new Map<string, (input: any) => Promise<any>>()
+  let accepted = true
+  const fakeOrca: any = {
+    log() {},
+    storage: {
+      async get() { return null },
+      async set() {},
+    },
+    commands: { register() {} },
+    panels: {
+      handle(name: string, fn: (input: any) => Promise<any>) { handlers.set(name, fn) },
+      post() {},
+    },
+    host: {
+      async call(method: string) {
+        if (method === 'workspace.list') return { workspaces: [{ id: 'ws-1', name: 'Demo', path: '/tmp/demo', hostId: 'local' }] }
+        if (method === 'terminal.sendText') return { accepted }
+        return { ok: true }
+      },
+    },
+  }
+  registerWorkerHandlers(fakeOrca, { bridge: createFakeBridge(), writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+  const dispatch = handlers.get('muse.dispatch')!
+  const okRes = await dispatch({ text: '方案 H', mode: 'terminal', terminalId: 't-1', workspaceId: 'ws-1' })
+  assert.equal(okRes.ok, true)
+  assert.equal(Object.prototype.hasOwnProperty.call(okRes, 'error'), false, 'no error: undefined key on success')
+
+  accepted = false
+  const failRes = await dispatch({ text: '方案 H', mode: 'terminal', terminalId: 't-1', workspaceId: 'ws-1' })
+  assert.equal(failRes.ok, false)
+  assert.equal(failRes.error, '终端没有接收')
+})
+
+test('spillPromptToFile writes atomically with 0600 mode, random suffix, and refuses symlink escape', async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'muse-spill-'))
+  const dl = join(root, 'downloads')
+  const outside = join(root, 'outside')
+  mkdirSync(dl, { recursive: true })
+  mkdirSync(outside, { recursive: true })
+  try {
+    const f1 = await spillPromptToFile('prompt one', dl)
+    const f2 = await spillPromptToFile('prompt two', dl)
+    assert.notEqual(f1, f2, 'random suffix prevents same-millisecond collision')
+    assert.equal(readFileSync(f1, 'utf8'), 'prompt one')
+    assert.equal(readFileSync(f2, 'utf8'), 'prompt two')
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(f1).mode & 0o777, 0o600, 'spilled prompt is owner-read/write only')
+    }
+
+    const dlSym = join(root, 'downloads-sym')
+    mkdirSync(join(dlSym, 'Muse'), { recursive: true })
+    let linked = false
+    try {
+      symlinkSync(outside, join(dlSym, 'Muse', 'dispatch'))
+      linked = true
+    } catch {}
+    if (linked) {
+      await assert.rejects(() => spillPromptToFile('escape', dlSym), (err: any) => err?.code === 'SYMLINK')
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('default dispatch agent is antigravity, remembers manual switch, and muse.setEngine clears cache', async () => {
+  const cliCalls: string[][] = []
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'Demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'ws-1', kind: 'folder', name: 'Demo', path: '/tmp/demo', branch: 'main', hostId: 'local' }], truncated: false },
+      'agents.list': { agents: [] },
+    },
+  })
+  let cacheCleared = 0
+  const bridge = createFakeBridge()
+  bridge.clearCache = () => { cacheCleared += 1 }
+  const mod = {
+    default(orca: OrcaWorkerApi) {
+      registerWorkerHandlers(orca, { bridge, orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+    },
+  }
+  const worker = await mountWorker(mod, { host })
+
+  const t1: any = await worker.request('muse.targets', {})
+  assert.equal(t1.agent, 'antigravity')
+  assert.equal(t1.agents[0], 'antigravity')
+
+  await worker.request('muse.dispatch', { text: '默认派发', mode: 'chat', workspacePath: '/tmp/demo' })
+  const firstLaunch = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'launch')!
+  assert.equal(firstLaunch[firstLaunch.indexOf('--agent') + 1], 'antigravity')
+
+  cliCalls.length = 0
+  await worker.request('muse.dispatch', { text: '非法名称回退', mode: 'chat', workspacePath: '/tmp/demo', agent: '-bad' })
+  const badLaunch = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'launch')!
+  assert.equal(badLaunch[badLaunch.indexOf('--agent') + 1], 'antigravity')
+
+  cliCalls.length = 0
+  await worker.request('muse.dispatch', { text: '切换 Agent', mode: 'chat', workspacePath: '/tmp/demo', agent: 'codex' })
+  const switchedLaunch = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'launch')!
+  assert.equal(switchedLaunch[switchedLaunch.indexOf('--agent') + 1], 'codex')
+  const t2: any = await worker.request('muse.targets', {})
+  assert.equal(t2.agent, 'codex')
+
+  const sw: any = await worker.request('muse.setEngine', { enginePref: 'headless' })
+  assert.equal(sw.ok, true)
+  assert.equal(cacheCleared, 1, 'switching engine clears cached history immediately')
 })

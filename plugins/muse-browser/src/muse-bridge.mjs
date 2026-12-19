@@ -431,12 +431,21 @@ export function createMuseBridge(options = {}) {
   // Raw (stripped) messages per chat plus the last chat list, so opening a
   // chat never has to wait for the page. Optionally mirrored to a file
   // (options.cacheFile) to have something to show while the engine starts.
+  const MAX_HIST_CACHE = 40
   const cacheFile = options.cacheFile ? String(options.cacheFile) : ''
   const histCache = new Map() // sessionId -> { raw, updatedAt, fetchedAt }
   let knownSessions = []
   let cacheLoaded = null
   let cacheEpoch = 0
   let saveTimer = null
+  let saveChain = Promise.resolve()
+
+  function trimHistCache() {
+    if (histCache.size <= MAX_HIST_CACHE) return
+    const entries = [...histCache.entries()].sort((a, b) => (b[1].updatedAt || b[1].fetchedAt || 0) - (a[1].updatedAt || a[1].fetchedAt || 0))
+    histCache.clear()
+    for (const [k, v] of entries.slice(0, MAX_HIST_CACHE)) histCache.set(k, v)
+  }
 
   function loadCache() {
     if (!cacheLoaded) {
@@ -450,29 +459,42 @@ export function createMuseBridge(options = {}) {
           for (const [id, c] of Array.isArray(j.chats) ? j.chats : []) {
             if (!histCache.has(id) && Array.isArray(c?.raw)) histCache.set(id, c)
           }
+          trimHistCache()
         } catch {}
       })()
     }
     return cacheLoaded
   }
 
+  function flushCache() {
+    if (!cacheFile) return Promise.resolve()
+    const body = JSON.stringify({ v: 1, sessions: knownSessions, chats: [...histCache] })
+    saveChain = saveChain
+      .then(() => mkdir(dirname(cacheFile), { recursive: true, mode: 0o700 }))
+      .then(() => writeFileAtomically(cacheFile, body))
+      .catch(() => {})
+    return saveChain
+  }
+
   function saveCacheSoon() {
     if (!cacheFile || saveTimer) return
     saveTimer = setTimeout(() => {
       saveTimer = null
-      const body = JSON.stringify({ v: 1, sessions: knownSessions, chats: [...histCache] })
-      void mkdir(dirname(cacheFile), { recursive: true, mode: 0o700 })
-        .then(() => writeFileAtomically(cacheFile, body))
-        .catch(() => {})
+      void flushCache()
     }, 1500)
     saveTimer.unref?.()
   }
 
   function clearCache() {
     cacheEpoch += 1
+    cacheLoaded = Promise.resolve()
     histCache.clear()
     knownSessions = []
-    saveCacheSoon()
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    return flushCache()
   }
 
   // A new chat list: forget chats that are gone (deleted, or another account).
@@ -481,6 +503,7 @@ export function createMuseBridge(options = {}) {
     knownSessions = list
     const ids = new Set(list.map((s) => s.sessionId))
     for (const id of [...histCache.keys()]) if (!ids.has(id)) histCache.delete(id)
+    trimHistCache()
     saveCacheSoon()
   }
 
@@ -489,6 +512,7 @@ export function createMuseBridge(options = {}) {
     const prev = histCache.get(id)
     if (prev && prev.fetchedAt > fetchedAt) return
     histCache.set(id, { raw, updatedAt: Number(updatedAt) || 0, fetchedAt })
+    trimHistCache()
     saveCacheSoon()
   }
 
@@ -536,7 +560,7 @@ export function createMuseBridge(options = {}) {
           }
         }
       };
-      await Promise.all([one(), one(), one(), one()]);
+      await Promise.all([one(), one()]);
       return { ok: true, results };
     })()`
   }
@@ -544,7 +568,7 @@ export function createMuseBridge(options = {}) {
   async function fetchHistories(runner, targets, limit = 40) {
     const epoch = cacheEpoch
     const startedAt = Date.now()
-    const res = await evalWith(runner, historyFetchScript(targets, limit), 10000 * Math.ceil(targets.length / 4) + 8000)
+    const res = await evalWith(runner, historyFetchScript(targets, limit), 10000 * Math.ceil(targets.length / 2) + 8000)
     if (!res.ok || !res.data?.ok || !Array.isArray(res.data.results)) return new Map()
     const out = new Map()
     for (const r of res.data.results) {
@@ -559,7 +583,7 @@ export function createMuseBridge(options = {}) {
   // Keeps every recent chat ready to open. Only chats that changed since they
   // were last fetched are asked for.
   let prefetching = null
-  function prefetch(max = 30) {
+  function prefetch(max = 20) {
     if (prefetching) return prefetching
     prefetching = (async () => {
       await loadCache()
@@ -574,7 +598,7 @@ export function createMuseBridge(options = {}) {
         .map((s) => ({ sessionId: s.sessionId, isPrimary: s.isPrimary, updatedAt: s.updatedAt }))
       const runner = activeEngine === 'headless' ? headlessBrowser : chromeBrowser
       let n = 0
-      for (let i = 0; i < todo.length; i += 8) n += (await fetchHistories(runner, todo.slice(i, i + 8))).size
+      for (let i = 0; i < todo.length; i += 4) n += (await fetchHistories(runner, todo.slice(i, i + 4))).size
       return n
     })()
       .catch(() => 0)
@@ -959,9 +983,10 @@ export function createMuseBridge(options = {}) {
           const domA = [...document.querySelectorAll('[data-message-id]')].reverse().find((el) => { const id = el.getAttribute('data-message-id') || ''; return id.startsWith('assistant-msg-') && id !== beforeLastDomId && (el.innerText || '').trim().length > 0; });
           if (domA) text = (domA.innerText || '').trim();
         }
+        const hasCard = Boolean(newA && ((Array.isArray(newA.presentations) && newA.presentations.length) || (Array.isArray(newA.widgets) && newA.widgets.length)));
         const streaming = Boolean(newA && (newA.isTextStreaming || newA.generationStatus === 'streaming' || newA.generationStatus === 'running')) || H.hasStop();
         if (text && text !== last) { last = text; stable = 0; }
-        else if (text && !streaming) {
+        else if ((text || hasCard) && !streaming) {
           stable += 1;
           if (stable >= ${Number(stableNeeded)}) {
             return { done: true, text: last, sessionId: targetId, isPrimary: wantPrimary, message: newA ? H.strip(newA) : null };
@@ -1389,7 +1414,7 @@ export function createMuseBridge(options = {}) {
           reply: latestText || null,
           messages,
         }
-        if (!latestText) out.error = '等待 Muse 回复超时（已发送，请稍后刷新查看）'
+        if (!out.ok) out.error = '等待 Muse 回复超时（已发送，请稍后刷新查看）'
         return out
       })
     },

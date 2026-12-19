@@ -24,6 +24,8 @@ export interface MuseBridgeOptions {
   waitSegmentMs?: number
   /** Consecutive quiet polls before a reply counts as finished (default 3). */
   stableTicks?: number
+  /** Path to the optional local chat history cache file. */
+  cacheFile?: string
   replyTimeoutMs?: number
 }
 
@@ -62,7 +64,7 @@ export interface MuseBridge {
   peek?(opts?: { sessionId?: string | null }): Promise<{ sessions: MuseSession[]; sessionId: string | null; messages: MuseMessage[] }>
   /** Fetches the chats that changed, so opening them is instant. */
   prefetch?(max?: number): Promise<number>
-  clearCache?(): void
+  clearCache?(): void | Promise<void>
   /** Moves the page to a chat in the background (live updates, images). */
   focusSession?(opts: { sessionId: string; isPrimary?: boolean }): Promise<void>
   syncSnapshot(opts?: { sessionId?: string | null; isPrimary?: boolean; token?: string | null; limit?: number }): Promise<{
