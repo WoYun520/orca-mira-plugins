@@ -322,13 +322,64 @@
         "ref": "main",
         "path": "plugins/muse-browser"
       },
-      "description": "Unofficial community plugin (not affiliated with muse.ai or Meta). Low-overhead dual-engine (daily Chrome OpenCLI + background headless CDP with persistent connection & 10-min idle reaping) muse.ai workbench with interactive cards & file attachments, instant chat open via read-only chat.history + local cache, dispatch to existing/new Orca chats & paired remote Orca servers/terminals, Chinese/English UI support, inline video playback, confined sandbox:// file sync, external dataDir support, and 5-tool MCP server.",
+      "description": "Unofficial community plugin (not affiliated with muse.ai or Meta). Low-overhead dual-engine (daily Chrome via macOS native Apple Events JXA + OpenCLI v1/v2 fallback, plus background headless CDP with persistent connection & 10-min idle reaping) muse.ai workbench with interactive cards & file attachments, instant chat open via read-only chat.history + local cache, dispatch to existing/new Orca chats & paired remote Orca servers/terminals, Chinese/English UI support, inline video playback, confined sandbox:// file sync, external dataDir support, and 5-tool MCP server.",
       "categories": [
         "ai",
         "chat",
         "mcp"
       ],
       "releases": [
+        {
+          "version": "0.8.9",
+          "commit": "84ca4ca0f55940e7610806582349c768ff31be3d",
+          "contentHash": "bd19b6991e766d9c6c7fbf072d35c915a170fe4d66c876ea46666a96a096cdf2",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Muse (Unofficial)",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Muse (Unofficial)"
+            },
+            {
+              "kind": "commands",
+              "name": "打开 Muse 面板 (非官方)"
+            },
+            {
+              "kind": "keybindings",
+              "name": "Mod+Shift+M",
+              "detail": "muse-browser.openPanel"
+            },
+            {
+              "kind": "customEditors",
+              "name": "Muse 工作台 (非官方)",
+              "detail": ".musechat"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Muse (Unofficial)"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "muse-browser",
+              "detail": "node -e const f=require('fs'),p=require('path'),h=require('os').homedir();const dirs=[p.join(h,'Library','Application Support','orca','plugins'),p.join(h,'.con…"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "workspace:read",
+            "agent:read",
+            "terminal:send",
+            "agent:launch",
+            "notifications:show"
+          ],
+          "fileTypes": [
+            "musechat"
+          ],
+          "editorFileTypes": [
+            "musechat"
+          ]
+        },
         {
           "version": "0.8.8",
           "commit": "7a56d703f10189bd794492aacf49cac9a9b96c7c",
