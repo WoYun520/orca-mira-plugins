@@ -19,6 +19,7 @@ function fakeChromeBin() {
   return process.platform === 'win32' ? process.execPath : '/bin/sh'
 }
 import { createMuseBridge } from './muse-bridge.mjs'
+import { classifyMacChromeJxaError, createChromeOpenCliBrowser } from './chrome-opencli-browser.mjs'
 import { createMcpHandler } from './mcp-server.mjs'
 import { resolvePaths } from './paths.mjs'
 
@@ -1241,4 +1242,98 @@ test('clearCache immediately flushes an empty cache file without waiting for the
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('daily Chrome JXA transport reuses muse.ai tab, rediscovers closed tab, and reports clear errors', async () => {
+  assert.equal(classifyMacChromeJxaError('Executing JavaScript through AppleScript is turned off (12)').code, 'APPLE_EVENTS_JS_DISABLED')
+  assert.equal(classifyMacChromeJxaError('Not authorized to send Apple events (-1743)').code, 'AUTOMATION_PERMISSION_DENIED')
+  assert.equal(classifyMacChromeJxaError('CHROME_NOT_RUNNING').code, 'CHROME_NOT_RUNNING')
+
+  const calls = []
+  let evalCount = 0
+  const jxaRunner = async (script) => {
+    calls.push(script)
+    if (script.includes('opened: false')) {
+      const id = evalCount === 0 ? 'tab-1' : 'tab-2'
+      return { ok: true, stdout: JSON.stringify({ ok: true, tabId: id, url: 'https://muse.ai/chat', opened: false }), stderr: '' }
+    }
+    evalCount++
+    if (evalCount === 1) {
+      return { ok: true, stdout: JSON.stringify({ ok: false, code: 'TAB_NOT_FOUND' }), stderr: '' }
+    }
+    return {
+      ok: true,
+      stdout: JSON.stringify({ ok: true, evalOk: true, value: { isLoggedIn: true, count: 3 }, url: 'https://muse.ai/chat' }),
+      stderr: '',
+    }
+  }
+  const openCliTouched = []
+  const browser = createChromeOpenCliBrowser({
+    platform: 'darwin',
+    jxaRunner,
+    runner: async (args) => {
+      openCliTouched.push(args)
+      return { ok: false, stdout: '', stderr: 'should not be called' }
+    },
+  })
+  const res = await browser.evaluate('(() => ({ isLoggedIn: true }))()')
+  assert.deepEqual(res.value, { isLoggedIn: true, count: 3 })
+  assert.equal(res.page.targetId, 'tab-2')
+  assert.equal(openCliTouched.length, 0, 'working JXA transport never touches OpenCLI')
+})
+
+test('daily Chrome falls back from disabled Apple Events JS to OpenCLI v2 named session', async () => {
+  const seenOpenCliArgs = []
+  const browser = createChromeOpenCliBrowser({
+    platform: 'darwin',
+    jxaRunner: async (script) => {
+      if (script.includes('opened: false')) {
+        return { ok: true, stdout: JSON.stringify({ ok: true, tabId: 'tab-1', url: 'https://muse.ai/', opened: false }), stderr: '' }
+      }
+      return { ok: false, stdout: '', stderr: 'Executing JavaScript through AppleScript is turned off (12)' }
+    },
+    runner: async (args) => {
+      seenOpenCliArgs.push(args)
+      // OpenCLI v1 syntax fails with v1.0.28+ extension error
+      if (args[1] !== 'muse-browser') {
+        return { ok: false, stdout: '', stderr: '✖  Browser session is required.' }
+      }
+      if (args[2] === 'tab' && args[3] === 'list') {
+        return { ok: true, stdout: JSON.stringify([{ page: '99', url: 'https://muse.ai/' }]), stderr: '' }
+      }
+      if (args[2] === 'eval') {
+        return { ok: true, stdout: JSON.stringify({ ok: true, via: 'opencli-v2' }), stderr: '' }
+      }
+      return { ok: false, stdout: '', stderr: 'unexpected' }
+    },
+  })
+
+  const first = await browser.evaluate('({ ok: true })')
+  assert.deepEqual(first.value, { ok: true, via: 'opencli-v2' })
+  assert.equal(first.page.targetId, '99')
+  // Second call goes directly to OpenCLI v2 session without retrying v1 or JXA
+  seenOpenCliArgs.length = 0
+  const second = await browser.evaluate('({ ok: true })')
+  assert.deepEqual(second.value, { ok: true, via: 'opencli-v2' })
+  assert.equal(seenOpenCliArgs.length, 1)
+  assert.equal(seenOpenCliArgs[0][1], 'muse-browser')
+})
+
+test('OpenCLI v1 CLI + v2 extension mismatch surfaces clear upgrade hint', async () => {
+  const browser = createChromeOpenCliBrowser({
+    platform: 'linux',
+    runner: async (args) => {
+      if (args[1] === 'muse-browser') {
+        return { ok: false, stdout: '', stderr: "error: unknown command 'muse-browser'" }
+      }
+      return { ok: false, stdout: '', stderr: '✖  Browser session is required.' }
+    },
+  })
+  let errMsg = ''
+  try {
+    await browser.evaluate('1')
+  } catch (err) {
+    errMsg = String(err?.message || err)
+  }
+  assert.match(errMsg, /版本不匹配.*npm install -g @jackwener\/opencli/)
 })
