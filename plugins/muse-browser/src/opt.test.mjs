@@ -1009,3 +1009,146 @@ test('attaching after a cold-start wait re-verifies the instance; a future start
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('interactive cards: option widgets become choices, file presentations become attachments', async () => {
+  const runner = fakeRunner()
+  runner.state.msgs = [
+    {
+      id: 'a-opt',
+      role: 'assistant',
+      content: '要不要转成固定预检？\n\n[[hatch_widget:widget-1]]',
+      widgets: [{ widgetId: 'widget-1', kind: 'option', displayText: '转 / 不转', data: { options: ['转成每日固定预检', '不用'] } }],
+    },
+    {
+      id: 'a-file',
+      role: 'assistant',
+      content: '',
+      presentations: [
+        { presentationId: 'widget-f', kind: 'file', displayText: '补齐方案', data: { file: { path: 'sandbox://workspace/p/plan.md', label: '补齐方案', mime: 'text/markdown', byteLen: 1948 } } },
+        { presentationId: 'widget-i', kind: 'file', data: { file: { path: 'sandbox://workspace/p/cover.png', label: '封面', mime: 'image/png', byteLen: 10 } } },
+      ],
+    },
+    { id: 'a-unknown', role: 'assistant', content: 'x [[hatch_widget:widget-zz]]' },
+  ]
+  const bridge = createMuseBridge({ headlessBrowser: runner, enginePref: 'headless' })
+  const res = await bridge.readHistory({ isPrimary: true, limit: 10 })
+  const opt = res.messages.find((m) => m.id === 'a-opt')
+  assert.deepEqual(opt.choices[0].options, ['转成每日固定预检', '不用'])
+  assert.match(opt.content, /- 转成每日固定预检/)
+  assert.doesNotMatch(opt.content, /hatch_widget/)
+  const file = res.messages.find((m) => m.id === 'a-file')
+  assert.ok(file, 'a message carrying only a file card is kept')
+  assert.equal(file.attachments.length, 1)
+  assert.equal(file.attachments[0].path, 'sandbox://workspace/p/plan.md')
+  assert.equal(file.attachments[0].name, 'plan.md')
+  assert.equal(file.media.length, 1, 'an image file card is shown as media')
+  assert.equal(file.media[0].kind, 'image')
+  assert.match(res.messages.find((m) => m.id === 'a-unknown').content, /\[Muse 交互卡片\]/)
+})
+
+test('new chat opens the side-chats panel when "New side chat" is not mounted yet', async () => {
+  const runner = fakeRunner()
+  const scripts = []
+  const orig = runner.evaluate
+  runner.evaluate = async (js) => {
+    if (js.includes('hatch-chat-compose')) {
+      scripts.push(js)
+      // Run the real in-page script against a page whose compose button only
+      // appears once the chat switcher has been clicked.
+      let opened = false
+      let composeClicked = false
+      const compose = { getAttribute: (k) => (k === 'aria-label' ? 'New side chat' : null), click: () => { composeClicked = true } }
+      const trigger = { click: () => { opened = true } }
+      const document = {
+        querySelector: (sel) => (sel.includes('hatch-chat-compose') ? (opened ? compose : null) : sel.includes('hatch-chat-switcher-trigger') ? trigger : null),
+        querySelectorAll: () => (opened ? [compose] : []),
+      }
+      const fn = new Function('document', 'location', 'indexedDB', 'return ' + js)
+      const value = await fn(document, { pathname: '/' }, undefined)
+      assert.equal(composeClicked, true)
+      return { value, page: {} }
+    }
+    return orig(js)
+  }
+  const bridge = createMuseBridge({ headlessBrowser: runner, enginePref: 'headless', waitPollMs: 10, waitSegmentMs: 300 })
+  const res = await bridge.sendMessage({ newChat: true, text: 'hi' })
+  assert.equal(scripts.length, 1)
+  assert.notEqual(res.error, '没找到 Muse 的「新建对话」按钮，没有发送')
+})
+
+// A page for the real in-page history script: a React root whose gateway
+// client answers chat.history from `events`, counting the requests.
+function gatewayRunner(events, requests) {
+  const base = fakeRunner()
+  base.state.sessions = [
+    { session_id: 'm', title: 'Main chat', is_primary: true, updated_at: 1000, created_at: 1 },
+    { session_id: 's1', title: 'Side', updated_at: 1, created_at: 1 },
+  ]
+  const orig = base.evaluate
+  base.evaluate = async (js) => {
+    if (js.includes("send('chat.history'")) {
+      const rail = { __reactFiber$x: { memoizedProps: { value: { sendRequest: async (method, params) => { requests.push({ method, params }); return { chat_events: events } } } } } }
+      const document = { querySelector: (q) => (q.includes('hatch-dock-rail') ? rail : null), querySelectorAll: () => [], body: {} }
+      return { value: await new Function('document', 'location', 'return ' + js)(document, { origin: 'https://muse.ai', pathname: '/' }), page: {} }
+    }
+    if (js.includes('location.assign')) throw new Error('reading a chat must not navigate')
+    return orig(js)
+  }
+  return base
+}
+
+const HISTORY_EVENTS = [
+  { event_name: 'message.user', message_id: 'u1', role: 'user', occurred_at_ms: 1700000000000, visibility: 'public', payload: { content: '写个方案', metadata: { attachments: [{ filename: 'a.png', mime_type: 'image/png', path: 'workspace/a.png' }] } } },
+  { event_name: 'message.assistant', message_id: 'a1', role: 'assistant', visibility: 'public', resources: [{ kind: 'citation', label: 'Source', uri: 'https://x.test' }], payload: { content: '选一个\n[[hatch_widget:w1]]', widgets: [{ widget_id: 'w1', kind: 'option', data: { options: ['A', 'B'] } }] } },
+  { event_name: 'delta.presentation', message_id: 'p1', role: 'assistant', visibility: 'public', payload: { id: 'w2', kind: 'file', data: { file: { path: 'sandbox://workspace/plan.md', label: '方案', mime: 'text/markdown', byte_len: 12 } } } },
+  { event_name: 'message.assistant', message_id: 'hidden', role: 'assistant', visibility: 'internal', payload: { content: 'x' } },
+]
+
+test('chats are fetched through chat.history without navigating, then open from memory', async () => {
+  const requests = []
+  const bridge = createMuseBridge({ headlessBrowser: gatewayRunner(HISTORY_EVENTS, requests), enginePref: 'headless' })
+  const live = await bridge.readHistory({ sessionId: 's1', forceLive: true })
+  assert.equal(live.source, 'live')
+  assert.deepEqual(live.messages.map((m) => m.id), ['u1', 'a1', 'p1'])
+  assert.equal(live.messages[0].media[0].path, 'workspace/a.png')
+  assert.deepEqual(live.messages[1].choices[0].options, ['A', 'B'])
+  assert.equal(live.messages[1].files[0].name, 'Source')
+  assert.equal(live.messages[2].attachments[0].size, 12)
+  assert.deepEqual(requests[0], { method: 'chat.history', params: { limit: 60, transcript_mode: 'messages', session_id: 's1' } })
+
+  await bridge.listSessions()
+  assert.equal(await bridge.prefetch(), 1, 'only the main chat is still missing')
+  assert.equal(requests[1].params.session_id, undefined, 'the main chat has no session_id')
+  const before = requests.length
+  const again = await bridge.readHistory({ sessionId: 's1', allowStale: true })
+  assert.equal(again.source, 'memory')
+  assert.equal(again.stale, false)
+  assert.equal(await bridge.prefetch(), 0)
+  assert.equal(requests.length, before)
+})
+
+test('the cache file gives a first paint to a new process and is emptied on sign-out', async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR || process.env.TEMP || '/tmp', 'muse-hist-'))
+  const cacheFile = join(dir, 'history-cache.json')
+  try {
+    const first = createMuseBridge({ headlessBrowser: gatewayRunner(HISTORY_EVENTS, []), enginePref: 'headless', cacheFile })
+    await first.listSessions()
+    await first.prefetch()
+    await new Promise((r) => setTimeout(r, 1900))
+    const off = { evaluate: async () => { throw new Error('browser touched') } }
+    const second = createMuseBridge({ headlessBrowser: off, enginePref: 'headless', cacheFile })
+    const peek = await second.peek({ sessionId: 's1' })
+    assert.equal(peek.sessionId, 's1')
+    assert.equal(peek.messages.length, 3)
+
+    const out = { evaluate: async () => ({ value: { isLoggedIn: false }, page: {} }) }
+    const third = createMuseBridge({ headlessBrowser: out, enginePref: 'headless', cacheFile })
+    assert.equal((await third.peek()).sessions.length, 2)
+    assert.equal((await third.listSessions()).needsLogin, true)
+    assert.equal((await third.peek()).sessions.length, 0)
+    await new Promise((r) => setTimeout(r, 1900))
+    assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).chats.length, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

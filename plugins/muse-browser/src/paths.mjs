@@ -77,6 +77,7 @@ export function resolvePaths() {
     chromeProfileDir: join(dataDir, 'chrome-profile'),
     chromeCacheDir: join(dataDir, 'chrome-cache'),
     tmpDir: join(dataDir, 'tmp'),
+    historyCacheFile: join(dataDir, 'history-cache.json'),
     engineStateFile: join(dataDir, 'engine.json'),
     readyFile: join(dataDir, 'headless-ready.json'),
     engineChoiceFile: join(dataDir, 'engine-choice.json'),

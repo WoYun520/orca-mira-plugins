@@ -41,6 +41,9 @@ function compactMessage(m, maxChars) {
   if (Array.isArray(m.media) && m.media.length) o.media = m.media.map((x) => ({ kind: x.kind, label: x.label, path: x.path, size: x.size }))
   if (Array.isArray(m.files) && m.files.length) o.files = m.files.map((f) => f.path || f.name)
   if (m.imagesCount) o.images = m.imagesCount
+  // Interactive cards: generated files (read them with muse_read_file) and option pickers.
+  if (Array.isArray(m.attachments) && m.attachments.length) o.attachments = m.attachments.map((a) => ({ label: a.label, path: a.path, mime: a.mimeType, size: a.size }))
+  if (Array.isArray(m.choices) && m.choices.length) o.choices = m.choices.map((c) => c.options)
   return o
 }
 
@@ -68,7 +71,7 @@ export const TOOLS = [
   },
   {
     name: 'muse_read_chat',
-    description: '读某个对话的最近消息（oldest first）；不填 sessionId 读 Main chat；afterId 只取之后的新消息。',
+    description: '读某个对话的最近消息（oldest first）；不填 sessionId 读 Main chat；afterId 只取之后的新消息。交互卡片里的文件在 attachments（path 可交给 muse_read_file），选项卡片在 choices。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -183,8 +186,12 @@ export function createMcpHandler(bridge = createMuseBridge(), opts = {}) {
       if (!res.ok) {
         return { content: [{ type: 'text', text: res.error || '发送失败' }], isError: true }
       }
-      if (verbose) return textResult({ sessionId: res.sessionId, reply: res.reply }, true)
-      return textResult({ sessionId: res.sessionId, reply: clip(res.reply, maxChars) }, false)
+      const last = Array.isArray(res.messages) ? res.messages[res.messages.length - 1] : null
+      const extra = {}
+      if (last?.attachments?.length) extra.attachments = last.attachments.map((x) => ({ label: x.label, path: x.path, mime: x.mimeType, size: x.size }))
+      if (last?.choices?.length) extra.choices = last.choices.map((c) => c.options)
+      if (verbose) return textResult({ sessionId: res.sessionId, reply: res.reply, ...extra }, true)
+      return textResult({ sessionId: res.sessionId, reply: clip(res.reply, maxChars), ...extra }, false)
     }
 
     if (name === 'muse_read_file') {

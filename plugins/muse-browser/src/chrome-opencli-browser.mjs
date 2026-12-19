@@ -119,10 +119,19 @@ export function createChromeOpenCliBrowser(options = {}) {
   let cachedTabId = null
   let cachedUrl = `${MUSE_ORIGIN}/`
 
-  async function ensureMuseTab(forceRefresh = false) {
-    if (!forceRefresh && cachedTabId) {
-      return { tabId: cachedTabId, url: cachedUrl }
+  // Calls can come in parallel: they share one lookup (and never open two tabs).
+  let finding = null
+  function ensureMuseTab(forceRefresh = false) {
+    if (!forceRefresh && cachedTabId) return Promise.resolve({ tabId: cachedTabId, url: cachedUrl })
+    if (!finding) {
+      finding = findMuseTab().finally(() => {
+        finding = null
+      })
     }
+    return finding
+  }
+
+  async function findMuseTab() {
     const listRes = await runner(['browser', 'tab', 'list'], 10000)
     if (!listRes.ok) {
       cachedTabId = null

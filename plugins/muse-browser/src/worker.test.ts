@@ -90,10 +90,10 @@ function createFakeBridge(): MuseBridge {
       await writeFile(destPath, sample)
       return { ok: true, size: sample.length, mimeType: 'video/mp4' }
     },
-    async readSandboxFile({ sandboxPath, destPath }) {
+    async readSandboxFile({ sandboxPath, destPath, wantText }) {
       const body = `# Prompt for ${sandboxPath}\n详细提示词正文`
       await writeFile(destPath, body, 'utf8')
-      return { ok: true, size: Buffer.byteLength(body, 'utf8'), resolvedPath: sandboxPath }
+      return { ok: true, size: Buffer.byteLength(body, 'utf8'), resolvedPath: sandboxPath, ...(wantText ? { text: body } : {}) }
     },
     async sendMessage({ sessionId, newChat, text, onProgress }) {
       const targetId = newChat ? 'sess-new-1' : (sessionId || 'sess-main')
@@ -376,4 +376,215 @@ test('muse.openMediaSystem opens only whitelisted media and reveals or refuses e
   assert.equal(missing.ok, false)
   assert.ok(missing.reason)
   rmSync(dir, { recursive: true, force: true })
+})
+
+test('muse.dispatch to a workspace on a remote host uses the host API and inlines Muse files', async () => {
+  const cliCalls: string[][] = []
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: 'ws-r', branch: 'main', displayName: 'Box', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'ws-r', kind: 'worktree', name: 'Box', path: '/home/me/app', branch: 'main', hostId: 'ssh:box' }], truncated: false },
+      'agents.list': { agents: [] },
+      'agent.launch': { terminalId: 't-remote' },
+    },
+  })
+  const dl = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'muse-dl-'))
+  try {
+    const mod = {
+      default(orca: OrcaWorkerApi) {
+        registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR, downloadDir: dl })
+      },
+    }
+    const worker = await mountWorker(mod, { host })
+    const targets: any = await worker.request('muse.targets', {})
+    assert.equal(targets.isRemote, true, JSON.stringify(targets))
+    assert.equal(targets.hostId, 'ssh:box')
+
+    const res: any = await worker.request('muse.dispatch', {
+      text: '方案见附件',
+      mode: 'chat',
+      workspaceId: 'ws-r',
+      workspacePath: '/home/me/app',
+      agent: 'codex',
+      attachments: [{ kind: 'file', label: '补齐方案', name: 'plan.md', path: 'sandbox://workspace/p/plan.md', mimeType: 'text/markdown' }],
+    })
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(cliCalls.some((c) => c[0] === 'agent'), false, 'the local CLI is not used for a remote workspace')
+    const launch = host.callsOf('agent.launch')
+    assert.equal(launch.length, 1)
+    const params: any = (launch[0] as any).params ?? launch[0]
+    assert.equal(params.workspaceId, 'ws-r')
+    assert.equal(params.agent, 'codex')
+    assert.match(params.prompt, /方案见附件/)
+    assert.match(params.prompt, /# Prompt for sandbox:\/\/workspace\/p\/plan\.md/, 'the Markdown file is inlined')
+    assert.ok(params.prompt.length <= 4096)
+  } finally {
+    rmSync(dl, { recursive: true, force: true })
+  }
+})
+
+test('muse.dispatch to a workspace on a paired Orca server launches it there with --environment', async () => {
+  const cliCalls: string[][] = []
+  const wsId = 'repo-mac::/Users/me/app'
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    if (args[0] === 'environment' && args[1] === 'list') {
+      return { ok: true, data: { ok: true, result: { environments: [{ id: 'env-off', name: 'apple' }, { id: 'env-mac', name: 'mac' }] } } }
+    }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      const env = args[args.indexOf('--environment') + 1]
+      return env === 'env-mac' && args.includes(`id:${wsId}`)
+        ? { ok: true, data: { ok: true, result: { worktree: { id: wsId } } } }
+        : { ok: false, code: env === 'env-off' ? 'remote_runtime_unavailable' : 'selector_not_found' }
+    }
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: wsId, branch: 'main', displayName: 'Mac app', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'ws-1', kind: 'folder', name: 'Demo', path: '/tmp/demo', branch: 'main', hostId: 'local' }], truncated: false },
+      'agents.list': { agents: [] },
+    },
+  })
+  const mod = {
+    default(orca: OrcaWorkerApi) {
+      registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+    },
+  }
+  const worker = await mountWorker(mod, { host })
+  const targets: any = await worker.request('muse.targets', {})
+  assert.equal(targets.isRemote, true, JSON.stringify(targets))
+
+  const res: any = await worker.request('muse.dispatch', { text: '方案 C', mode: 'chat', workspaceId: wsId, agent: 'claude' })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  assert.match(String(res.note), /mac/)
+  const launch = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'launch')
+  assert.ok(launch, JSON.stringify(cliCalls))
+  assert.equal(launch![launch!.indexOf('--environment') + 1], 'env-mac')
+  assert.equal(launch![launch!.indexOf('--worktree') + 1], `id:${wsId}`)
+  assert.match(launch![launch!.indexOf('--prompt') + 1], /方案 C/)
+  assert.equal(host.callsOf('agent.launch').length, 0, 'the local host API is not asked for a workspace it does not have')
+
+  // Second dispatch reuses the server found the first time.
+  cliCalls.length = 0
+  await worker.request('muse.dispatch', { text: '方案 D', mode: 'chat', workspaceId: wsId })
+  assert.equal(cliCalls.some((c) => c[0] === 'worktree'), false)
+})
+
+test('muse.chats lists the open chats newest first and muse.dispatch existing sends into one, here or on a paired server', async () => {
+  const cliCalls: string[][] = []
+  const macWs = 'repo-mac::/Users/me/app'
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    if (args[0] === 'environment') return { ok: true, data: { ok: true, result: { environments: [{ id: 'env-mac', name: 'mac' }] } } }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      return args.includes(`id:${macWs}`) ? { ok: true, data: { ok: true, result: { worktree: { id: macWs } } } } : { ok: false, code: 'selector_not_found' }
+    }
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return {
+        ok: true,
+        data: { ok: true, result: { agents: [
+          { orcaSessionId: 'old-chat-1', kind: 'chat', agent: 'codex', state: 'done', title: 'Demo', lastAssistantMessage: 'old', updatedAt: 100 },
+          { kind: 'terminal', agent: 'claude', state: 'working', updatedAt: 999 },
+          { orcaSessionId: 'new-chat-2', kind: 'chat', agent: 'claude', state: 'working', title: 'Demo', lastAssistantMessage: '最新的回复\n第二行', updatedAt: 500 },
+        ] } },
+      }
+    }
+    if (args[0] === 'agent' && args[1] === 'send') return { ok: true, data: { ok: true, result: { requestId: 'r1' } } }
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'Demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'ws-1', kind: 'folder', name: 'Demo', path: '/tmp/demo', branch: 'main', hostId: 'local' }], truncated: false },
+      'agents.list': { agents: [] },
+    },
+  })
+  const mod = {
+    default(orca: OrcaWorkerApi) {
+      registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+    },
+  }
+  const worker = await mountWorker(mod, { host })
+
+  const listed: any = await worker.request('muse.chats', { workspaceId: 'ws-1' })
+  assert.deepEqual(listed.chats.map((c: any) => c.id), ['new-chat-2', 'old-chat-1'], 'chats only, newest first')
+  assert.equal(listed.chats[0].snippet, '最新的回复 第二行')
+  assert.equal(listed.environment, null)
+  assert.deepEqual(cliCalls.find((c) => c[1] === 'list'), ['agent', 'list', '--worktree', 'id:ws-1', '--json'])
+
+  const res: any = await worker.request('muse.dispatch', { text: '方案 E', note: '照做', mode: 'existing', chatId: 'new-chat-2', workspaceId: 'ws-1' })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  const send = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'send')!
+  assert.equal(send[2], 'orca_session_id:new-chat-2')
+  assert.match(send[send.indexOf('--text') + 1], /方案 E/)
+  assert.equal(send.includes('--environment'), false)
+  assert.equal(cliCalls.some((c) => c[1] === 'launch'), false, 'no new chat is started')
+
+  // On a paired server: listed and sent there.
+  cliCalls.length = 0
+  const macList: any = await worker.request('muse.chats', { workspaceId: macWs })
+  assert.equal(macList.environment, 'mac')
+  const macListCall = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'list')!
+  assert.equal(macListCall[macListCall.indexOf('--environment') + 1], 'env-mac')
+  const macRes: any = await worker.request('muse.dispatch', { text: '方案 F', mode: 'existing', chatId: 'new-chat-2', workspaceId: macWs })
+  assert.equal(macRes.ok, true, JSON.stringify(macRes))
+  const macSend = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'send')!
+  assert.deepEqual(macSend.slice(0, 5), ['agent', 'send', '--environment', 'env-mac', 'orca_session_id:new-chat-2'])
+
+  const bad: any = await worker.request('muse.dispatch', { text: 'x', mode: 'existing', chatId: '', workspaceId: 'ws-1' })
+  assert.equal(bad.ok, false)
+})
+
+test('terminals of a workspace on a paired Orca server are listed and written to on that server', async () => {
+  const cliCalls: string[][] = []
+  const macWs = 'repo-mac::/Users/me/app'
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    if (args[0] === 'environment') return { ok: true, data: { ok: true, result: { environments: [{ id: 'env-mac', name: 'mac' }] } } }
+    if (args[0] === 'worktree') return { ok: true, data: { ok: true, result: { worktree: { id: macWs } } } }
+    if (args[0] === 'agent' && args[1] === 'list') return { ok: true, data: { ok: true, result: { agents: [] } } }
+    if (args[0] === 'terminal' && args[1] === 'list') {
+      return { ok: true, data: { ok: true, result: { terminals: [{ handle: 'term_mac_1', title: 'zsh' }, { handle: '', title: 'bad' }] } } }
+    }
+    if (args[0] === 'terminal' && args[1] === 'send') return { ok: true, data: { ok: true, result: {} } }
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: macWs, branch: 'main', displayName: 'Mac app', terminals: [{ id: 'local-only', title: 'x' }] },
+      'workspace.list': { workspaces: [], truncated: false },
+      'agents.list': { agents: [] },
+      'terminal.sendText': { accepted: true },
+    },
+  })
+  const mod = {
+    default(orca: OrcaWorkerApi) {
+      registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+    },
+  }
+  const worker = await mountWorker(mod, { host })
+  const targets: any = await worker.request('muse.targets', {})
+  assert.equal(targets.pairedServer, true)
+
+  const listed: any = await worker.request('muse.chats', { workspaceId: macWs })
+  assert.deepEqual(listed.terminals, [{ id: 'term_mac_1', title: 'zsh', agent: 'terminal' }])
+  const termList = cliCalls.find((c) => c[0] === 'terminal' && c[1] === 'list')!
+  assert.equal(termList[termList.indexOf('--environment') + 1], 'env-mac')
+
+  const res: any = await worker.request('muse.dispatch', { text: '方案 G', mode: 'terminal', terminalId: 'term_mac_1', workspaceId: macWs })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  const send = cliCalls.find((c) => c[0] === 'terminal' && c[1] === 'send')!
+  assert.deepEqual(send.slice(0, 6), ['terminal', 'send', '--environment', 'env-mac', '--terminal', 'term_mac_1'])
+  assert.ok(send.includes('--enter'))
+  assert.match(send[send.indexOf('--text') + 1], /方案 G/)
+  assert.equal(host.callsOf('terminal.sendText').length, 0, 'not sent to a local terminal')
 })

@@ -602,6 +602,21 @@
       gap: 6px;
     }
     .dispatch-row { display: flex; flex-wrap: wrap; gap: 5px; }
+    .dispatch-files { font-size: 11px; color: var(--muted-fg); }
+
+    /* Muse interactive cards: generated files and option pickers */
+    .attach-list, .choice-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .choice-btn {
+      border: 1px dashed var(--border);
+      background: var(--card);
+      color: var(--fg);
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .choice-btn:hover { border-color: var(--muse-blue); }
 
     /* Streaming indicator */
     .thinking {
@@ -812,9 +827,11 @@
         messages: [],
         query: '',
         sending: false,
+        sendKey: null, // chat the in-flight send belongs to ('__new__' for a new chat)
         streamingText: '',
         dispatchMsgIdx: null,
         dispatchTargets: null,
+        dispatchChats: null, // { loading, chats } for the open dispatch menu
         posters: new Map(), // mediaKey -> dataUrl
         posterPending: new Set(),
         loadedMedia: new Map(), // mediaKey -> { cacheKey, blobUrl, dataUrl, bytes, mimeType }
@@ -872,7 +889,7 @@
 
       function computeMessagesSig(list) {
         return (Array.isArray(list) ? list : [])
-          .map((m) => m.id + ':' + (m.content || '').length + ':' + (m.isStreaming ? 1 : 0) + ':' + (m.media ? m.media.length : 0) + ':' + (m.content || '').slice(-24))
+          .map((m) => m.id + ':' + (m.content || '').length + ':' + (m.isStreaming ? 1 : 0) + ':' + (m.media ? m.media.length + (m.media.some((x) => x.blobUrl || x.posterBlobUrl) ? 'b' : '') : 0) + ':' + (m.attachments ? m.attachments.length : 0) + ':' + (m.choices ? m.choices.length : 0) + ':' + (m.content || '').slice(-24))
           .join('|');
       }
 
@@ -1176,6 +1193,8 @@
             ? '静默已连 ▾'
             : state.activeEngine === 'chrome'
               ? 'Chrome 已连 ▾'
+              : state.connecting
+                ? '连接中 ▾'
               : state.needsLogin
                 ? '需登录 ▾'
                 : '未连接 ▾';
@@ -1231,6 +1250,14 @@
         el.sessionSelect.innerHTML = opts.join('') || '<option value="">暂无对话</option>';
       }
 
+      // The chat on screen: a reply or sync result for any other chat must not be drawn here.
+      function viewKey() {
+        return state.isNewChatDraft ? '__new__' : (state.selectedSessionId || null);
+      }
+      function showingSend() {
+        return state.sending && state.sendKey !== null && state.sendKey === viewKey();
+      }
+
       function renderMessages(scrollToBottom) {
         renderStatus();
         if (!state.connected && !state.messages.length) {
@@ -1254,12 +1281,15 @@
             '<div class="empty"><h3>尚未连接到 Muse</h3><p>点顶部状态胶囊可切换「自动 / 日常 Chrome / 后台静默」，或点右上角 ↻ 重试。</p></div>';
           return;
         }
-        if (state.isNewChatDraft && !state.messages.length && !state.sending) {
+        if (state.isNewChatDraft && !state.messages.length && !showingSend()) {
           el.messages.innerHTML =
             '<div class="empty"><h3>新对话</h3><p>输入内容发送后，会在你 Chrome 的 Muse 里开启一个新线程并实时回传结果。</p></div>';
           return;
         }
 
+        if (state.selectedSessionId && !state.isNewChatDraft && !showingSend() && state.messages.length) {
+          msgCache.set(state.selectedSessionId, state.messages);
+        }
         const parts = state.messages.map((m, idx) => {
           const isAsst = m.role === 'assistant';
           const footBtns = isAsst
@@ -1269,7 +1299,10 @@
           let dispatchHtml = '';
           if (isAsst && state.dispatchMsgIdx === idx) {
             const t = state.dispatchTargets;
-            const termBtns = (t?.terminals || [])
+            const dc = state.dispatchChats;
+            // A paired server's terminals arrive with its chats; this Orca's own list does not reach them.
+            const termList = t && t.pairedServer ? (dc && !dc.loading ? dc.terminals || [] : []) : (t?.terminals || []);
+            const termBtns = termList
               .slice(0, 4)
               .map((tm) => '<button class="mini-btn" data-send-term="' + esc(tm.id) + '" data-msg-idx="' + idx + '">→ 终端：' + esc(tm.title) + '</button>')
               .join('');
@@ -1277,10 +1310,43 @@
               t && (t.workspaceId || t.workspacePath)
                 ? '<button class="mini-btn" style="background:var(--primary);color:var(--primary-fg);border-color:var(--primary);" data-send-chat="' + idx + '">→ ' + esc(t.workspaceName || '当前项目') + ' 新对话</button>'
                 : '';
+            // Agent chats already open in that workspace; the newest is the current one.
+            let existingRow = '';
+            if (t && t.workspaceId) {
+              if (!dc || dc.loading) {
+                existingRow = '<div class="dispatch-row"><span class="msg-time">正在读取该工作区的对话…</span></div>';
+              } else if (dc.chats.length) {
+                existingRow =
+                  '<div class="dispatch-row">' +
+                  dc.chats.slice(0, 5).map((c, i) =>
+                    '<button class="mini-btn"' + (i === 0 ? ' style="border-color:var(--primary);"' : '') +
+                    ' title="' + esc(c.snippet || c.title || '') + '" data-send-existing="' + esc(c.id) + '" data-msg-idx="' + idx + '">→ ' +
+                    (i === 0 ? '当前对话：' : '') + esc(c.agent) + ' · ' + esc(formatAgo(c.updatedAt)) +
+                    (c.state === 'working' ? ' · 进行中' : '') +
+                    (c.snippet ? ' · ' + esc(c.snippet.slice(0, 18)) : '') + '</button>'
+                  ).join('') +
+                  '</div>';
+              } else {
+                existingRow = '<div class="dispatch-row"><span class="msg-time">该工作区还没有 Agent 对话，可派发到新对话</span></div>';
+              }
+            }
+            const attCount = Array.isArray(m.attachments) ? m.attachments.length : 0;
             dispatchHtml =
               '<div class="dispatch-panel">' +
               '<input class="search-input" id="dispatchNoteInput" placeholder="补充一句给 Orca 的要求（可留空）..." />' +
-              '<div class="dispatch-row">' + (chatBtn || '') + termBtns + (!chatBtn && !termBtns ? '<span class="msg-time">未检测到活动工作区</span>' : '') + '</div>' +
+              (attCount ? '<div class="dispatch-files">将连同 ' + attCount + ' 个 Muse 生成的文件一起派发（文本文件内容会直接附上）</div>' : '') +
+              (t && t.isRemote
+                ? '<div class="dispatch-files">目标工作区在远程' + (t.pairedServer ? ' Orca（' + esc((dc && dc.environment) || '查找中…') + '）' : '主机（' + esc(t.hostId || '') + '）') + '，对话和终端都在那台机器上运行</div>'
+                : '') +
+              (existingRow ? '<div class="dispatch-files">派发到已有对话（悬停可看最近回复）</div>' + existingRow : '') +
+              (existingRow && chatBtn ? '<div class="dispatch-files">或开一个新对话</div>' : '') +
+              '<div class="dispatch-row">' + (chatBtn || '') +
+              (chatBtn && t && Array.isArray(t.agents) && t.agents.length
+                ? '<span class="dispatch-files">使用</span><select class="search-input" id="dispatchAgentSel" style="width:auto;padding:2px 6px;">' +
+                  t.agents.map((a) => '<option value="' + esc(a) + '"' + (a === t.agent ? ' selected' : '') + '>' + esc(a) + '</option>').join('') +
+                  '</select>'
+                : '') +
+              termBtns + (!chatBtn && !termBtns ? '<span class="msg-time">未检测到活动工作区</span>' : '') + '</div>' +
               '</div>';
           }
           const mediaItems = Array.isArray(m.media) ? m.media : [];
@@ -1330,6 +1396,30 @@
               '</div>';
           }
 
+          const atts = Array.isArray(m.attachments) ? m.attachments : [];
+          if (atts.length) {
+            mediaHtml +=
+              '<div class="attach-list">' +
+              atts
+                .map((a) => {
+                  const icon = /markdown|text\//.test(a.mimeType || '') ? '📄' : '📎';
+                  const sizeTxt = formatSize(a.size);
+                  return '<button type="button" class="sandbox-pill" data-sandbox-path="' + esc(a.path) + '" data-sandbox-label="' + esc(a.label) + '">' +
+                    icon + ' ' + esc(a.label) + (sizeTxt ? ' · ' + esc(sizeTxt) : '') + '</button>';
+                })
+                .join('') +
+              '</div>';
+          }
+          const choices = Array.isArray(m.choices) ? m.choices : [];
+          if (choices.length) {
+            mediaHtml +=
+              '<div class="choice-list">' +
+              choices
+                .flatMap((c) => (c.options || []).map((o) => '<button type="button" class="choice-btn" data-choice="' + esc(o) + '" title="填入输入框，确认后发送">↩ ' + esc(o) + '</button>'))
+                .join('') +
+              '</div>';
+          }
+
           const hasText = Boolean(m.content && m.content.trim());
           return (
             '<div class="msg ' + (isAsst ? 'assistant' : 'user') + '">' +
@@ -1343,7 +1433,7 @@
           );
         });
 
-        if (state.sending) {
+        if (showingSend()) {
           parts.push(
             '<div class="msg assistant">' +
             '<div class="bubble">' +
@@ -1381,16 +1471,27 @@
           : '点顶部胶囊可切换「日常 Chrome / 后台静默」· 开启 Chrome 后自动连上';
       }
 
+      // Messages of the chats shown in this panel so far, by chat id.
+      const msgCache = new Map();
+
       async function loadHistory(sessionId, forceLive, silent) {
         const sess = state.sessions.find((s) => s.sessionId === sessionId);
         if (!sess) return;
+        // A background refresh never changes which chat is shown.
+        if (silent && viewKey() !== sessionId) return;
+        if (!silent) resetSyncBackoff();
         state.selectedSessionId = sessionId;
         state.isNewChatDraft = false;
         state.pendingMessages = null;
         if (!silent) {
           state.dispatchMsgIdx = null;
           renderSessions();
-          el.messages.innerHTML = '<div class="empty"><p>正在同步对话记录…</p></div>';
+          // Chats seen in this panel show at once; the request below updates them.
+          const seen = forceLive ? null : msgCache.get(sessionId);
+          state.messages = seen || [];
+          state.lastMessagesSig = computeMessagesSig(state.messages);
+          if (seen) renderMessages(true);
+          else el.messages.innerHTML = '<div class="empty"><p>正在同步对话记录…</p></div>';
         }
         try {
           const res = await req('muse.history', {
@@ -1401,12 +1502,15 @@
           if (!res || state.selectedSessionId !== sessionId) return;
           const nextMsgs = Array.isArray(res.messages) ? res.messages : [];
           const nextSig = computeMessagesSig(nextMsgs);
-          const wasNearBottom = el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 120;
-          state.messages = nextMsgs;
-          state.lastMessagesSig = nextSig;
-          renderMessages(!silent || wasNearBottom);
+          if (nextSig !== state.lastMessagesSig || !nextMsgs.length) {
+            const wasNearBottom = el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 120;
+            state.messages = nextMsgs;
+            state.lastMessagesSig = nextSig;
+            renderMessages(!silent || wasNearBottom);
+          }
+          if (res.stale) void loadHistory(sessionId, true, true);
         } catch (err) {
-          if (!silent) {
+          if (!silent && state.selectedSessionId === sessionId && !state.messages.length) {
             state.messages = [];
             state.lastMessagesSig = '';
             renderMessages(false);
@@ -1415,8 +1519,24 @@
         }
       }
 
+      // First paint from the cache, before (and while) the browser connects.
+      async function showCached(preferredSessionId) {
+        const res = await req('muse.peek', { sessionId: preferredSessionId || null }).catch(() => null);
+        if (!res || !res.sessions || !res.sessions.length || state.sessions.length) return;
+        state.sessions = res.sessions;
+        state.selectedSessionId = res.sessionId;
+        state.messages = res.messages || [];
+        state.lastSessionsSig = computeSessionsSig(state.sessions);
+        state.lastMessagesSig = computeMessagesSig(state.messages);
+        renderSessions();
+        renderMessages(true);
+      }
+
       async function bootstrap(forceLive, preferredSessionId, enginePrefOverride) {
         el.statusHint.textContent = '正在连接 Muse 双引擎…';
+        state.connecting = true;
+        const pickedBefore = state.selectedSessionId;
+        const draftBefore = state.isNewChatDraft;
         try {
           const payload = { forceLive: Boolean(forceLive) };
           if (enginePrefOverride) payload.enginePref = enginePrefOverride;
@@ -1428,21 +1548,33 @@
           state.activeEngine = res.activeEngine || 'none';
           state.bridgeError = res.bridgeError || null;
           state.sessions = Array.isArray(res.sessions) ? res.sessions : [];
-          state.selectedSessionId = res.selectedSessionId || null;
-          state.messages = Array.isArray(res.messages) ? res.messages : [];
+          state.connecting = false;
+          // Another chat (or a new draft) was chosen while this was connecting: keep it.
+          const moved = state.connected && (state.isNewChatDraft !== draftBefore ||
+            (pickedBefore && state.selectedSessionId !== pickedBefore && state.sessions.some((s) => s.sessionId === state.selectedSessionId)));
+          const sameView = !moved && state.selectedSessionId === res.selectedSessionId && state.messages.length > 0;
+          const oldSig = state.lastMessagesSig;
+          if (!moved) {
+            state.selectedSessionId = res.selectedSessionId || null;
+            state.messages = Array.isArray(res.messages) ? res.messages : [];
+            state.lastMessagesSig = computeMessagesSig(state.messages);
+          }
           state.lastSessionsSig = computeSessionsSig(state.sessions);
-          state.lastMessagesSig = computeMessagesSig(state.messages);
+          if (!state.connected) msgCache.clear();
           state.lastSyncAt = Date.now();
           state.pendingMessages = null;
           if (state.connected) state.loginInProgress = false;
           updateStatusHintText();
           renderSessions();
-          renderMessages(true);
+          if (moved || (sameView && oldSig === state.lastMessagesSig)) renderStatus();
+          else renderMessages(true);
 
-          if (preferredSessionId && preferredSessionId !== state.selectedSessionId && state.sessions.some((s) => s.sessionId === preferredSessionId)) {
+          if (!moved && res.stale && state.selectedSessionId) void loadHistory(state.selectedSessionId, true, true);
+          if (!moved && preferredSessionId && preferredSessionId !== state.selectedSessionId && state.sessions.some((s) => s.sessionId === preferredSessionId)) {
             await loadHistory(preferredSessionId, false, false);
           }
         } catch (err) {
+          state.connecting = false;
           state.connected = false;
           state.bridgeError = err?.message || '连接 Muse 失败';
           updateStatusHintText();
@@ -1545,7 +1677,8 @@
             renderStatus();
           }
 
-          if (!state.isNewChatDraft && cur && res.sessionId === cur.sessionId) {
+          // The user may have switched chats while this request was out.
+          if (!state.isNewChatDraft && cur && res.sessionId === cur.sessionId && viewKey() === cur.sessionId) {
             // If Chrome tab is currently on a different thread and our selected thread got newer messages, refresh live quietly
             if (res.transcriptStale && !hasPlayingVideo()) {
               await loadHistory(cur.sessionId, true, true);
@@ -1579,6 +1712,7 @@
         state.engineDrawerOpen = false;
         state.messages = [];
         state.lastMessagesSig = '';
+        msgCache.clear();
         renderStatus();
         showToast(nextPref === 'chrome' ? '已切到日常 Chrome 模式' : nextPref === 'headless' ? '已切到后台静默模式' : '已切到自动双引擎');
         await req('muse.setEngine', { enginePref: nextPref }).catch(() => {});
@@ -1610,7 +1744,9 @@
 
         el.composerInput.value = '';
         el.composerInput.style.height = 'auto';
+        const sendKey = isNew ? '__new__' : (cur?.sessionId || null);
         state.sending = true;
+        state.sendKey = sendKey;
         state.streamingText = '';
         state.messages = [...state.messages, { id: 'local-' + Date.now(), role: 'user', content: text, createdAt: new Date().toISOString(), isStreaming: false }];
         renderMessages(true);
@@ -1622,18 +1758,28 @@
             newChat: isNew,
             text,
           }, { timeoutMs: 200000 });
+          const stillHere = viewKey() === sendKey;
           state.sending = false;
+          state.sendKey = null;
           state.streamingText = '';
           if (res && res.ok) {
-            state.isNewChatDraft = false;
-            if (res.sessionId) state.selectedSessionId = res.sessionId;
-            if (Array.isArray(res.messages) && res.messages.length) {
-              state.messages = res.messages;
-            } else if (res.reply) {
-              state.messages = [...state.messages, { id: 'asst-' + Date.now(), role: 'assistant', content: res.reply, createdAt: new Date().toISOString(), isStreaming: false }];
+            const gotMsgs = Array.isArray(res.messages) && res.messages.length > 0;
+            if (stillHere) {
+              state.isNewChatDraft = false;
+              if (res.sessionId) state.selectedSessionId = res.sessionId;
+              if (gotMsgs) {
+                state.messages = res.messages;
+              } else if (res.reply) {
+                state.messages = [...state.messages, { id: 'asst-' + Date.now(), role: 'assistant', content: res.reply, createdAt: new Date().toISOString(), isStreaming: false }];
+              }
+              state.lastMessagesSig = computeMessagesSig(state.messages);
+              renderMessages(true);
+            } else {
+              // The user moved to another chat: keep the reply for when they come back.
+              if (res.sessionId && gotMsgs) msgCache.set(res.sessionId, res.messages);
+              else if (res.sessionId) msgCache.delete(res.sessionId);
+              renderStatus();
             }
-            state.lastMessagesSig = computeMessagesSig(state.messages);
-            renderMessages(true);
             // Refresh session list quietly so updated snippet/new thread appears
             void req('muse.sessions', {}).then((sRes) => {
               if (sRes && Array.isArray(sRes.sessions)) {
@@ -1645,13 +1791,17 @@
             }).catch(() => {});
           } else {
             showToast(res?.error || '发送失败');
-            renderMessages(true);
+            if (stillHere) renderMessages(true);
+            else renderStatus();
           }
         } catch (err) {
+          const stillHere = viewKey() === sendKey;
           state.sending = false;
+          state.sendKey = null;
           state.streamingText = '';
           showToast(err?.message || '发送超时或失败');
-          renderMessages(true);
+          if (stillHere) renderMessages(true);
+          else renderStatus();
         }
       }
 
@@ -1833,6 +1983,14 @@
       });
 
       el.messages.addEventListener('click', async (e) => {
+        const choiceBtn = e.target.closest('[data-choice]');
+        if (choiceBtn) {
+          el.composerInput.value = choiceBtn.getAttribute('data-choice') || '';
+          el.composerInput.dispatchEvent(new Event('input'));
+          el.composerInput.focus();
+          showToast('已填入输入框，确认后点发送');
+          return;
+        }
         const sbBtn = e.target.closest('[data-sandbox-path]');
         if (sbBtn) {
           void openSandboxPreview(sbBtn.getAttribute('data-sandbox-path'), sbBtn.getAttribute('data-sandbox-label'));
@@ -1904,9 +2062,47 @@
             state.dispatchMsgIdx = null;
           } else {
             state.dispatchMsgIdx = idx;
+            state.dispatchChats = null;
             state.dispatchTargets = await req('muse.targets', {}).catch(() => null);
+            const wsId = state.dispatchTargets?.workspaceId;
+            if (wsId) {
+              const ticket = (state.dispatchChats = { loading: true, chats: [] });
+              void req('muse.chats', { workspaceId: wsId }, { timeoutMs: 40000 })
+                .catch(() => null)
+                .then((r) => {
+                  if (state.dispatchChats !== ticket) return;
+                  state.dispatchChats = {
+                    loading: false,
+                    chats: Array.isArray(r?.chats) ? r.chats : [],
+                    terminals: Array.isArray(r?.terminals) ? r.terminals : [],
+                    environment: r?.environment || null,
+                  };
+                  if (state.dispatchMsgIdx === idx) renderMessages(false);
+                });
+            }
           }
           renderMessages(false);
+          return;
+        }
+        const sendExisting = e.target.closest('[data-send-existing]');
+        if (sendExisting) {
+          const idx = Number(sendExisting.getAttribute('data-msg-idx'));
+          const m = state.messages[idx];
+          const note = document.getElementById('dispatchNoteInput')?.value || '';
+          const t = state.dispatchTargets;
+          showToast('正在派发…');
+          const r = await req('muse.dispatch', {
+            text: m?.content || '',
+            note,
+            mode: 'existing',
+            chatId: sendExisting.getAttribute('data-send-existing'),
+            workspaceId: t?.workspaceId || undefined,
+            workspacePath: t?.workspacePath || undefined,
+            attachments: m?.attachments || undefined,
+          }, { timeoutMs: 90000 }).catch((err) => ({ ok: false, error: err?.message }));
+          state.dispatchMsgIdx = null;
+          renderMessages(false);
+          showToast(r && r.ok ? '已发送到所选对话' + (r.note ? '（' + r.note + '）' : '') : '派发失败' + (r && r.error ? '：' + r.error : ''));
           return;
         }
         const sendChat = e.target.closest('[data-send-chat]');
@@ -1915,16 +2111,20 @@
           const m = state.messages[idx];
           const note = document.getElementById('dispatchNoteInput')?.value || '';
           const t = state.dispatchTargets;
+          showToast('正在派发…');
           const r = await req('muse.dispatch', {
             text: m?.content || '',
             note,
             mode: 'chat',
             workspaceId: t?.workspaceId || undefined,
             workspacePath: t?.workspacePath || undefined,
-          }).catch(() => null);
+            attachments: m?.attachments || undefined,
+            agent: document.getElementById('dispatchAgentSel')?.value || undefined,
+          }, { timeoutMs: 90000 }).catch((err) => ({ ok: false, error: err?.message }));
+          if (t && r && r.ok && document.getElementById('dispatchAgentSel')) t.agent = document.getElementById('dispatchAgentSel').value;
           state.dispatchMsgIdx = null;
           renderMessages(false);
-          showToast(r && r.ok ? '已派发到当前项目新对话' : '派发失败');
+          showToast(r && r.ok ? '已派发到当前项目新对话' + (r.note ? '（' + r.note + '）' : '') : '派发失败' + (r && r.error ? '：' + r.error : ''));
           return;
         }
         const sendTerm = e.target.closest('[data-send-term]');
@@ -1932,15 +2132,19 @@
           const idx = Number(sendTerm.getAttribute('data-msg-idx'));
           const m = state.messages[idx];
           const note = document.getElementById('dispatchNoteInput')?.value || '';
+          const t = state.dispatchTargets;
+          if (t && t.pairedServer) showToast('正在派发…');
           const r = await req('muse.dispatch', {
             text: m?.content || '',
             note,
             mode: 'terminal',
             terminalId: sendTerm.getAttribute('data-send-term'),
-          }).catch(() => null);
+            workspaceId: t?.workspaceId || undefined,
+            attachments: m?.attachments || undefined,
+          }, { timeoutMs: 90000 }).catch((err) => ({ ok: false, error: err?.message }));
           state.dispatchMsgIdx = null;
           renderMessages(false);
-          showToast(r && r.ok ? '已发送到选中终端' : '发送失败');
+          showToast(r && r.ok ? '已发送到选中终端' + (r.note ? '（' + r.note + '）' : '') : '发送失败' + (r && r.error ? '：' + r.error : ''));
         }
       });
 
@@ -1956,14 +2160,11 @@
 
       orca.plugin.on('muse.stream', (ev) => {
         if (!ev) return;
+        // Only the panel's own send streams here; its text belongs to that chat.
+        if (!state.sending) return;
         if (ev.isStreaming) {
-          state.sending = true;
           if (ev.text) state.streamingText = ev.text;
-          renderMessages(true);
-        } else if (ev.done) {
-          state.sending = false;
-          state.streamingText = '';
-          renderStatus();
+          if (showingSend()) renderMessages(true);
         }
       });
 
@@ -2008,6 +2209,7 @@
             }
           } catch {}
         }
+        await showCached(initialSessionId);
         await bootstrap(false, initialSessionId);
         scheduleNextSync();
       }

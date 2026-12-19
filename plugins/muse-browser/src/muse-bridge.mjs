@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { writeFileAtomically } from './safe-path.mjs'
 import { basename, dirname } from 'node:path'
 import { createChromeOpenCliBrowser } from './chrome-opencli-browser.mjs'
@@ -14,12 +14,57 @@ const MUSE_ORIGIN_EXACT = (() => {
   }
 })()
 
-export function cleanMuseText(raw) {
+// widgetTexts: widgetId -> the text that stands in for that card (options as
+// a list, a file card as its name). Unknown widgets keep a short marker.
+export function cleanMuseText(raw, widgetTexts = null) {
   if (!raw) return ''
   return String(raw)
-    .replace(/\[\[hatch_widget:[^\]]+\]\]/g, '\n[Muse 交互卡片]\n')
+    .replace(/\[\[hatch_widget:([^\]]+)\]\]/g, (_, id) => {
+      const t = widgetTexts && widgetTexts[id]
+      return t ? '\n' + t + '\n' : '\n[Muse 交互卡片]\n'
+    })
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+const MIME_BY_EXT = { md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', json: 'application/json', csv: 'text/csv', html: 'text/html', pdf: 'application/pdf' }
+
+// Muse's interactive cards: `widgets` (option pickers and the like) and file
+// presentations (a .md report, a .pdf...). Returns the text each card stands
+// for, the choices to offer as buttons, and the file attachments.
+export function extractWidgets(m) {
+  const texts = {}
+  const choices = []
+  const attachments = []
+  const seen = new Set()
+  for (const w of Array.isArray(m?.widgets) ? m.widgets : []) {
+    if (!w || typeof w !== 'object') continue
+    const id = String(w.widgetId || '')
+    const options = Array.isArray(w.data?.options) ? w.data.options.map((o) => String(typeof o === 'string' ? o : o?.label || o?.text || '')).filter(Boolean) : []
+    if (options.length) {
+      choices.push({ widgetId: id, kind: String(w.kind || 'option'), options })
+      if (id) texts[id] = '**可选回复：**\n' + options.map((o) => '- ' + o).join('\n')
+    } else if (id && w.displayText) {
+      texts[id] = `[Muse 交互卡片：${String(w.displayText).slice(0, 200)}]`
+    }
+  }
+  for (const p of Array.isArray(m?.presentations) ? m.presentations : []) {
+    const f = p?.data?.file
+    if (!f || typeof f !== 'object' || f.missing || !f.path) continue
+    const path = String(f.path)
+    if (seen.has(path)) continue
+    seen.add(path)
+    const name = basename(path.replace(/^sandbox:\/\//i, ''))
+    const ext = (name.split('.').pop() || '').toLowerCase()
+    const mimeType = String(f.mime || MIME_BY_EXT[ext] || 'application/octet-stream')
+    if (/^(image|video)\//.test(mimeType)) continue // shown as media instead
+    const a = { kind: 'file', label: String(f.label || p.displayText || name), name, path, mimeType }
+    if (typeof f.byteLen === 'number' && f.byteLen > 0) a.size = f.byteLen
+    attachments.push(a)
+    const id = String(p.presentationId || '')
+    if (id) texts[id] = `📎 ${a.label}（${name}）`
+  }
+  return { texts, choices, attachments }
 }
 
 function sleep(ms) {
@@ -77,6 +122,17 @@ function extractMessageMedia(m, msgId, domMediaEntry) {
           })
         }
       }
+      const one = pres.data?.file
+      if (one && !one.missing && one.path && /^(image|video)\//.test(String(one.mime || ''))) {
+        const isVideo = String(one.mime).startsWith('video/')
+        pushItem({
+          kind: isVideo ? 'video' : 'image',
+          label: one.label || pres.displayText || basename(one.path),
+          mimeType: one.mime,
+          size: one.byteLen,
+          path: one.path,
+        })
+      }
       const imgs = pres.data?.images
       if (Array.isArray(imgs)) {
         for (const im of imgs) {
@@ -128,7 +184,8 @@ function normalizeMessage(m, domMediaMap) {
   if (!m || typeof m !== 'object') return null
   const msgId = String(m.id || m.messageId || `msg-${Math.random().toString(36).slice(2, 10)}`)
   const role = m.role === 'user' ? 'user' : 'assistant'
-  const content = cleanMuseText(m.content || m.text || '')
+  const cards = extractWidgets(m)
+  const content = cleanMuseText(m.content || m.text || '', cards.texts)
   const media = extractMessageMedia(m, msgId, domMediaMap?.[msgId])
 
   const files = Array.isArray(m.files)
@@ -140,7 +197,7 @@ function normalizeMessage(m, domMediaMap) {
     : []
   const imagesCount = Array.isArray(m.images) ? m.images.length : 0
 
-  if (!content && !media.length && !files.length && !imagesCount && !m.isTextStreaming) return null
+  if (!content && !media.length && !files.length && !imagesCount && !cards.attachments.length && !cards.choices.length && !m.isTextStreaming) return null
 
   const out = {
     id: msgId,
@@ -152,6 +209,8 @@ function normalizeMessage(m, domMediaMap) {
   if (media.length) out.media = media
   if (files.length) out.files = files
   if (imagesCount > 0) out.imagesCount = imagesCount
+  if (cards.attachments.length) out.attachments = cards.attachments
+  if (cards.choices.length) out.choices = cards.choices
   return out
 }
 
@@ -179,6 +238,30 @@ function formatSessions(rawSessions) {
   })
   return list
 }
+
+// Finds muse.ai's own request function (its gateway client) in the React tree.
+const PAGE_GATEWAY_SOURCE = `
+  function findSendRequest() {
+    const start = document.querySelector('[data-testid="hatch-dock-rail"]') || document.body.firstElementChild;
+    const fk = start && Object.keys(start).find((k) => k.startsWith('__reactFiber$'));
+    let top = fk ? start[fk] : null;
+    while (top && top.return) top = top.return;
+    const q = top ? [top] : [];
+    const seen = new Set();
+    let visited = 0;
+    while (q.length && visited < 2400) {
+      const f = q.shift();
+      if (!f || seen.has(f)) continue;
+      seen.add(f);
+      visited++;
+      const v = f.memoizedProps?.value;
+      if (v && typeof v === 'object' && typeof v.sendRequest === 'function') return v.sendRequest;
+      if (f.child) q.push(f.child);
+      if (f.sibling) q.push(f.sibling);
+    }
+    return null;
+  }
+`
 
 // In-page helper library. Everything that only needs the page's own data
 // (IndexedDB cache, DOM) runs here in one evaluate; the wire carries only the
@@ -237,12 +320,18 @@ const H = {
     if (m.generationStatus) o.generationStatus = m.generationStatus;
     if (Array.isArray(m.presentations) && m.presentations.length) {
       o.presentations = m.presentations.map((p) => ({
+        presentationId: p && p.presentationId,
+        kind: p && p.kind,
         displayText: p && p.displayText,
         data: p && p.data ? {
+          file: p.data.file && typeof p.data.file === 'object' ? { path: p.data.file.path, label: p.data.file.label, mime: p.data.file.mime, byteLen: p.data.file.byteLen, missing: p.data.file.missing } : undefined,
           videos: Array.isArray(p.data.videos) ? p.data.videos.map((v) => v && ({ label: v.label, mime: v.mime, byteLen: v.byteLen, path: v.path, missing: v.missing })) : undefined,
           images: Array.isArray(p.data.images) ? p.data.images.map((v) => v && ({ label: v.label, mime: v.mime, byteLen: v.byteLen, path: v.path, missing: v.missing })) : undefined,
         } : undefined,
       }));
+    }
+    if (Array.isArray(m.widgets) && m.widgets.length) {
+      o.widgets = m.widgets.map((w) => w && ({ widgetId: w.widgetId, kind: w.kind, displayText: w.displayText, data: w.data && Array.isArray(w.data.options) ? { options: w.data.options.slice(0, 12) } : undefined }));
     }
     if (Array.isArray(m.files) && m.files.length) {
       o.files = m.files.map((f) => f && typeof f === 'object' ? ({ mimeType: f.mimeType, media: f.media ? { mime_type: f.media.mime_type, kind: f.media.kind } : undefined, category: f.category, filename: f.filename, name: f.name, path: f.path }) : f);
@@ -251,6 +340,43 @@ const H = {
       o.images = m.images.map((im) => typeof im === 'string' ? im : im && ({ label: im.label, filename: im.filename, name: im.name, mimeType: im.mimeType, mime: im.mime, byteLen: im.byteLen, size: im.size, path: im.path }));
     }
     return o;
+  },
+  // chat.history events -> the message shape of the page's own cache.
+  fromEvents(events) {
+    const by = new Map();
+    const file = (f) => f && typeof f === 'object' ? { path: f.path, label: f.label, mime: f.mime, byteLen: f.byte_len, missing: f.missing } : undefined;
+    for (const e of Array.isArray(events) ? events : []) {
+      if (!e || !e.message_id) continue;
+      if (e.visibility && e.visibility !== 'public') continue;
+      const p = e.payload && typeof e.payload === 'object' ? e.payload : {};
+      const id = String(e.message_id);
+      let m = by.get(id);
+      if (!m) {
+        m = { id, role: e.role || p.role || (e.event_name === 'message.user' ? 'user' : 'assistant'), content: '', createdAt: e.occurred_at_ms ? new Date(e.occurred_at_ms).toISOString() : null };
+        by.set(id, m);
+      }
+      if (e.event_name === 'delta.presentation') {
+        const d = p.data || {};
+        (m.presentations = m.presentations || []).push({
+          presentationId: p.id, kind: p.kind, displayText: p.display_text,
+          data: { file: file(d.file), videos: Array.isArray(d.videos) ? d.videos.map(file) : undefined, images: Array.isArray(d.images) ? d.images.map(file) : undefined },
+        });
+        continue;
+      }
+      m.content = String(p.content || p.display_text || e.display_text || '');
+      if (p.status === 'streaming' || p.status === 'running' || p.status === 'in_progress') m.isTextStreaming = true;
+      if (Array.isArray(p.widgets) && p.widgets.length) m.widgets = p.widgets.map((w) => w && ({ widgetId: w.widget_id, kind: w.kind, displayText: w.display_text, data: w.data }));
+      const att = p.metadata && Array.isArray(p.metadata.attachments) ? p.metadata.attachments : [];
+      const files = att.map((a) => ({ filename: a.filename, mimeType: a.mime_type, path: a.path }));
+      const cited = new Set();
+      for (const r of Array.isArray(e.resources) ? e.resources : []) {
+        if (!r || r.kind !== 'citation' || !r.label || cited.has(r.label)) continue;
+        cited.add(r.label);
+        files.push({ filename: r.label, mimeType: 'application/octet-stream', category: 'document' });
+      }
+      if (files.length) m.files = files;
+    }
+    return [...by.values()];
   },
   hasMedia(m) {
     return Boolean(m && ((Array.isArray(m.presentations) && m.presentations.length) || (Array.isArray(m.files) && m.files.length) || (Array.isArray(m.images) && m.images.length)));
@@ -275,7 +401,7 @@ const H = {
     const last = ids.length && transcript.messagesById ? transcript.messagesById[ids[ids.length - 1]] : null;
     const lastLen = last ? String(last.content || last.text || '').length : 0;
     const lastFlag = last ? (last.isTextStreaming ? 's' : (last.generationStatus || '')) : '';
-    return [location.pathname, listCachedAt, transcript ? (transcript.cachedAtMs || 0) : -1, ids.length, last ? (last.id || last.messageId || '') : '', lastLen, lastFlag, hasStop ? 1 : 0].join('|');
+    return [location.pathname, listCachedAt, transcript ? (transcript.cachedAtMs || 0) : -1, ids.length, last ? (last.id || last.messageId || '') : '', lastLen, lastFlag, hasStop ? 1 : 0, document.querySelectorAll('[data-message-id] img[src^="blob:"], [data-message-id] video').length].join('|');
   },
 };
 `
@@ -301,9 +427,167 @@ export function createMuseBridge(options = {}) {
   const replyTimeoutMs = Number(options.replyTimeoutMs) || 180000
   const stats = { evaluates: 0 }
 
+  // ---- Chat cache -------------------------------------------------------
+  // Raw (stripped) messages per chat plus the last chat list, so opening a
+  // chat never has to wait for the page. Optionally mirrored to a file
+  // (options.cacheFile) to have something to show while the engine starts.
+  const cacheFile = options.cacheFile ? String(options.cacheFile) : ''
+  const histCache = new Map() // sessionId -> { raw, updatedAt, fetchedAt }
+  let knownSessions = []
+  let cacheLoaded = null
+  let cacheEpoch = 0
+  let saveTimer = null
+
+  function loadCache() {
+    if (!cacheLoaded) {
+      cacheLoaded = (async () => {
+        if (!cacheFile) return
+        const epoch = cacheEpoch
+        try {
+          const j = JSON.parse(await readFile(cacheFile, 'utf8'))
+          if (j?.v !== 1 || epoch !== cacheEpoch) return
+          if (!knownSessions.length && Array.isArray(j.sessions)) knownSessions = j.sessions
+          for (const [id, c] of Array.isArray(j.chats) ? j.chats : []) {
+            if (!histCache.has(id) && Array.isArray(c?.raw)) histCache.set(id, c)
+          }
+        } catch {}
+      })()
+    }
+    return cacheLoaded
+  }
+
+  function saveCacheSoon() {
+    if (!cacheFile || saveTimer) return
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      const body = JSON.stringify({ v: 1, sessions: knownSessions, chats: [...histCache] })
+      void mkdir(dirname(cacheFile), { recursive: true, mode: 0o700 })
+        .then(() => writeFileAtomically(cacheFile, body))
+        .catch(() => {})
+    }, 1500)
+    saveTimer.unref?.()
+  }
+
+  function clearCache() {
+    cacheEpoch += 1
+    histCache.clear()
+    knownSessions = []
+    saveCacheSoon()
+  }
+
+  // A new chat list: forget chats that are gone (deleted, or another account).
+  function noteSessions(list) {
+    if (!Array.isArray(list) || !list.length) return
+    knownSessions = list
+    const ids = new Set(list.map((s) => s.sessionId))
+    for (const id of [...histCache.keys()]) if (!ids.has(id)) histCache.delete(id)
+    saveCacheSoon()
+  }
+
+  function putCache(id, raw, updatedAt, fetchedAt = Date.now()) {
+    if (!id || !Array.isArray(raw) || !raw.length) return
+    const prev = histCache.get(id)
+    if (prev && prev.fetchedAt > fetchedAt) return
+    histCache.set(id, { raw, updatedAt: Number(updatedAt) || 0, fetchedAt })
+    saveCacheSoon()
+  }
+
+  const sessionOf = (sessionId, isPrimary) => knownSessions.find((s) => (sessionId ? s.sessionId === sessionId : isPrimary && s.isPrimary)) || null
+
+  // Fresh: fetched for the chat's latest update, and late enough after it
+  // that a reply still being written then is not mistaken for the final one.
+  function isFresh(c, sess) {
+    return Boolean(c && sess && c.updatedAt >= sess.updatedAt && c.fetchedAt >= sess.updatedAt + 8000)
+  }
+
+  function viewOf(raw, { tail, afterId, domMedia } = {}) {
+    let list = raw || []
+    if (afterId) {
+      const i = list.findIndex((m) => String(m?.id || '') === afterId)
+      if (i >= 0) list = list.slice(i + 1)
+    }
+    if (tail) list = list.slice(-tail)
+    return list.map((m) => normalizeMessage(m, domMedia || {})).filter(Boolean)
+  }
+
+  // Several chats in one evaluate through muse.ai's read-only chat.history
+  // request: no navigation, and nothing gets marked as read.
+  function historyFetchScript(targets, limit) {
+    return `(async () => {
+      ${PAGE_LIB}
+      ${PAGE_GATEWAY_SOURCE}
+      if (location.origin !== ${JSON.stringify(MUSE_ORIGIN_EXACT)}) return { ok: false, error: 'WRONG_ORIGIN' };
+      let send = findSendRequest();
+      for (let i = 0; i < 30 && !send; i++) { await new Promise((r) => setTimeout(r, 100)); send = findSendRequest(); }
+      if (!send) return { ok: false, error: 'NO_GATEWAY' };
+      const queue = ${JSON.stringify(targets)};
+      const results = [];
+      const one = async () => {
+        for (let t = queue.shift(); t; t = queue.shift()) {
+          try {
+            const params = { limit: ${Number(limit) || 40}, transcript_mode: 'messages' };
+            if (!t.isPrimary) params.session_id = t.sessionId;
+            const r = await Promise.race([send('chat.history', params), new Promise((_, j) => setTimeout(() => j(new Error('TIMEOUT')), 10000))]);
+            if (!r || !Array.isArray(r.chat_events)) throw new Error('BAD_RESPONSE');
+            const raw = H.fromEvents(r.chat_events).map(H.strip).filter(Boolean);
+            results.push({ sessionId: t.sessionId, ok: true, raw, domMedia: H.domMedia(raw.filter(H.hasMedia).map((m) => String(m.id))) });
+          } catch (e) {
+            results.push({ sessionId: t.sessionId, ok: false, error: String((e && e.message) || e) });
+          }
+        }
+      };
+      await Promise.all([one(), one(), one(), one()]);
+      return { ok: true, results };
+    })()`
+  }
+
+  async function fetchHistories(runner, targets, limit = 40) {
+    const epoch = cacheEpoch
+    const startedAt = Date.now()
+    const res = await evalWith(runner, historyFetchScript(targets, limit), 10000 * Math.ceil(targets.length / 4) + 8000)
+    if (!res.ok || !res.data?.ok || !Array.isArray(res.data.results)) return new Map()
+    const out = new Map()
+    for (const r of res.data.results) {
+      if (!r.ok) continue
+      out.set(r.sessionId, r)
+      const t = targets.find((x) => x.sessionId === r.sessionId)
+      if (epoch === cacheEpoch) putCache(r.sessionId, r.raw, t?.updatedAt, startedAt)
+    }
+    return out
+  }
+
+  // Keeps every recent chat ready to open. Only chats that changed since they
+  // were last fetched are asked for.
+  let prefetching = null
+  function prefetch(max = 30) {
+    if (prefetching) return prefetching
+    prefetching = (async () => {
+      await loadCache()
+      if (activeEngine === 'none') return 0
+      const now = Date.now()
+      const todo = knownSessions
+        .slice(0, max)
+        .filter((s) => {
+          const c = histCache.get(s.sessionId)
+          return !isFresh(c, s) && !(c && now - c.fetchedAt < 20000)
+        })
+        .map((s) => ({ sessionId: s.sessionId, isPrimary: s.isPrimary, updatedAt: s.updatedAt }))
+      const runner = activeEngine === 'headless' ? headlessBrowser : chromeBrowser
+      let n = 0
+      for (let i = 0; i < todo.length; i += 8) n += (await fetchHistories(runner, todo.slice(i, i + 8))).size
+      return n
+    })()
+      .catch(() => 0)
+      .finally(() => {
+        prefetching = null
+      })
+    return prefetching
+  }
+
   const highQueue = []
   const normalQueue = []
   let queueBusy = false
+  let focusTarget = null
   function enqueue(fn, priority = false) {
     return new Promise((resolve, reject) => {
       const job = { fn, resolve, reject }
@@ -440,6 +724,7 @@ export function createMuseBridge(options = {}) {
         ...extra,
       }
     }
+    clearCache() // signed out: never show the previous account's chats
     return {
       connected: false,
       needsLogin: true,
@@ -463,9 +748,19 @@ export function createMuseBridge(options = {}) {
         const fromPath = location.pathname;
         const { sessions } = await H.load('', false, true, false);
         const knownIds = (sessions || []).map((s) => s && s.session_id).filter(Boolean).map(String);
-        const btn = document.querySelector('[data-testid="hatch-chat-compose"]');
+        // muse.ai keeps "New side chat" inside the side-chats panel, which
+        // only mounts once the chat switcher is opened.
+        const findCompose = () => document.querySelector('[data-testid="hatch-chat-compose"]') ||
+          [...document.querySelectorAll('button')].find((b) => /^(new (side )?chat|新建(侧边)?对话|新对话|新聊天)$/i.test(String(b.getAttribute('aria-label') || '').trim()));
+        let btn = findCompose();
+        let openedPanel = false;
+        if (!btn) {
+          const trig = document.querySelector('[data-testid="hatch-chat-switcher-trigger"]');
+          if (trig) { trig.click(); openedPanel = true; }
+          for (let i = 0; i < 16 && !btn; i++) { await new Promise((r) => setTimeout(r, 200)); btn = findCompose(); }
+        }
         if (btn) btn.click();
-        return { clicked: Boolean(btn), fromPath, knownIds };
+        return { clicked: Boolean(btn), openedPanel, fromPath, knownIds };
       })()`)
       await sleep(500)
       const knownIds = Array.isArray(res.data?.knownIds) ? res.data.knownIds.map(String) : []
@@ -475,10 +770,19 @@ export function createMuseBridge(options = {}) {
       return { clicked: Boolean(res.data?.clicked), fromPath, knownIds }
     }
     const desiredPath = isPrimary ? '/' : `/thread/${sessionId}`
-    const navRes = await evalWith(runner, `(() => {
+    const navRes = await evalWith(runner, `(async () => {
       ${PAGE_DOM_SOURCE}
       const target = ${JSON.stringify(desiredPath)};
       if (location.pathname === target) return { already: true };
+      // muse.ai's own router switches chats without reloading the page.
+      const router = location.origin === ${JSON.stringify(MUSE_ORIGIN_EXACT)} && window.next && window.next.router;
+      if (router && typeof router.push === 'function') {
+        try {
+          router.push(target);
+          for (let i = 0; i < 60 && location.pathname !== target; i++) await new Promise((r) => setTimeout(r, 50));
+          if (location.pathname === target) { await new Promise((r) => setTimeout(r, 150)); return { already: true, pushed: true }; }
+        } catch (e) {}
+      }
       if (target === '/') {
         const rows = [...document.querySelectorAll('[data-testid="hatch-thread-row"]')];
         const mainRow = rows.find((r) => isMainChatLabel(r.innerText));
@@ -503,31 +807,8 @@ export function createMuseBridge(options = {}) {
     const cleanPath = normalizeSandboxPath(sandboxPath)
     if (!cleanPath) return { ok: false, size: 0, error: '无效的文件路径' }
 
-    const findGatewayHelper = `
-      function findSendRequest() {
-        const start = document.querySelector('[data-testid="hatch-dock-rail"]') || document.body.firstElementChild;
-        const fk = start && Object.keys(start).find((k) => k.startsWith('__reactFiber$'));
-        let top = fk ? start[fk] : null;
-        while (top && top.return) top = top.return;
-        const q = top ? [top] : [];
-        const seen = new Set();
-        let visited = 0;
-        while (q.length && visited < 2400) {
-          const f = q.shift();
-          if (!f || seen.has(f)) continue;
-          seen.add(f);
-          visited++;
-          const v = f.memoizedProps?.value;
-          if (v && typeof v === 'object' && typeof v.sendRequest === 'function') return v.sendRequest;
-          if (f.child) q.push(f.child);
-          if (f.sibling) q.push(f.sibling);
-        }
-        return null;
-      }
-    `
-
     const statRes = await evalWith(runner, `(async () => {
-      ${findGatewayHelper}
+      ${PAGE_GATEWAY_SOURCE}
       const sendReq = findSendRequest();
       if (!sendReq) return { ok: false, error: 'NO_GATEWAY' };
       try {
@@ -554,7 +835,7 @@ export function createMuseBridge(options = {}) {
     while (!eof && guard < 100) {
       guard += 1
       const readRes = await evalWith(runner, `(async () => {
-        ${findGatewayHelper}
+        ${PAGE_GATEWAY_SOURCE}
         const sendReq = findSendRequest();
         if (!sendReq) return { ok: false, error: 'NO_GATEWAY' };
         try {
@@ -743,49 +1024,77 @@ export function createMuseBridge(options = {}) {
             if (snap.ok && (snap.data?.sessions?.length || 0) > 0) break
           }
         }
-        return {
-          connected: true,
-          needsLogin: false,
-          enginePref,
-          activeEngine,
-          error: null,
-          sessions: formatSessions(snap.data?.sessions),
-        }
+        const sessions = formatSessions(snap.data?.sessions)
+        noteSessions(sessions)
+        return { connected: true, needsLogin: false, enginePref, activeEngine, error: null, sessions }
       })
     },
 
-    async readHistory({ sessionId, isPrimary, forceLive, limit, afterId }) {
+    // What can be shown right now, without touching the browser.
+    async peek({ sessionId } = {}) {
+      await loadCache()
+      const sess = knownSessions.find((s) => s.sessionId === sessionId) || knownSessions.find((s) => s.isPrimary) || knownSessions[0] || null
+      const c = sess && histCache.get(sess.sessionId)
+      return { sessions: knownSessions, sessionId: sess?.sessionId || null, messages: c ? viewOf(c.raw, { tail: 60 }) : [] }
+    },
+
+    prefetch,
+    clearCache,
+
+    // Brings the page to a chat in the background, so it receives live
+    // updates and its images load. Only the latest request counts.
+    focusSession({ sessionId, isPrimary }) {
+      const mine = (focusTarget = { sessionId, isPrimary: Boolean(isPrimary) })
+      return enqueue(async () => {
+        if (focusTarget !== mine || activeEngine === 'none') return
+        await navigateToSession(await getActiveRunner(), { ...mine, newChat: false })
+      }).catch(() => {})
+    },
+
+    // Order: memory (no browser at all) -> the page's own cache -> muse.ai's
+    // chat.history request -> opening the chat in the page (old, slow way).
+    // allowStale: an outdated copy is returned at once, flagged `stale`.
+    async readHistory({ sessionId, isPrimary, forceLive, limit, afterId, allowStale }) {
       const tail = Math.max(1, Math.min(200, Number(limit) || 60))
+      const view = { tail, afterId: afterId ? String(afterId) : '' }
+      await loadCache()
+      const done = (messages, source, extra = {}) => ({ sessionId, isPrimary: Boolean(isPrimary), messages, source, token: null, ...extra })
+      const known = sessionOf(sessionId, isPrimary)
+      const id = sessionId || known?.sessionId || ''
+      const cached = id ? histCache.get(id) : null
+      if (cached && !forceLive && allowStale) {
+        return done(viewOf(cached.raw, view), 'memory', { stale: !isFresh(cached, known) })
+      }
+
+      const readPage = async () => {
+        const runner = await getActiveRunner()
+        const snap = await evalWith(runner, snapshotScript(sessionId, isPrimary, view), 15000)
+        if (!snap.ok) throw new Error(snap.error || 'Muse 引擎不可用')
+        const updatedAt = Number(snap.data?.sessionUpdatedAt || 0)
+        const stale = updatedAt > 0 && updatedAt > Number(snap.data?.transcriptCachedAtMs || 0) + 1500
+        if (!forceLive && snap.data?.hasTranscript && !stale) {
+          return done(viewOf(snap.data.rawMessages, { domMedia: snap.data.domMedia }), 'cache', { token: snap.data.token || null })
+        }
+        const target = { sessionId: id, isPrimary: Boolean(isPrimary), updatedAt }
+        const got = (await fetchHistories(runner, [target], Math.max(40, Math.min(60, tail)))).get(id)
+        return got ? done(viewOf(got.raw, { ...view, domMedia: got.domMedia }), 'live') : null
+      }
+      // Reads do not move the page, so they need not wait for a reply in
+      // progress. Only choosing an engine has to go through the queue.
+      const res = await (activeEngine === 'none' && enginePref === 'auto' ? enqueue(readPage, true) : readPage())
+      if (res) return res
+
       return enqueue(async () => {
         const runner = await getActiveRunner()
-        const opts = { tail, afterId: afterId || '' }
-        let snap = await evalWith(runner, snapshotScript(sessionId, isPrimary, opts), 15000)
-        if (!snap.ok) throw new Error(snap.error || 'Muse 引擎不可用')
-
-        const desiredPath = isPrimary ? '/' : `/thread/${sessionId}`
-        const currentPath = String(snap.data?.activePath || '')
-        const hasMediaInCache = Boolean(snap.data?.hasMediaInCache)
-        const sessionUpdatedAt = Number(snap.data?.sessionUpdatedAt || 0)
-        const transcriptCachedAtMs = Number(snap.data?.transcriptCachedAtMs || 0)
-        const isStale = Boolean(sessionUpdatedAt > 0 && sessionUpdatedAt > transcriptCachedAtMs + 1500)
-
-        let source = 'cache'
-        // Navigate if transcript isn't cached yet, OR cache is older than session updatedAt, OR it has media while tab is on a different thread
-        if (forceLive || !snap.data?.hasTranscript || isStale || (hasMediaInCache && currentPath !== desiredPath)) {
-          await navigateToSession(runner, { sessionId, isPrimary, newChat: false })
-          source = 'live'
-          for (let i = 0; i < 6; i++) {
-            snap = await evalWith(runner, snapshotScript(sessionId, isPrimary, opts), 15000)
-            const domCount = Object.keys(snap.data?.domMedia || {}).length
-            const freshCached = Number(snap.data?.transcriptCachedAtMs || 0) >= sessionUpdatedAt - 500
-            if (snap.ok && snap.data?.hasTranscript && (snap.data.rawMessages?.length || 0) > 0 && (!isStale || freshCached) && (!hasMediaInCache || domCount > 0)) break
-            await sleep(650)
-          }
+        await navigateToSession(runner, { sessionId, isPrimary, newChat: false })
+        let snap
+        for (let i = 0; i < 25; i++) {
+          snap = await evalWith(runner, snapshotScript(sessionId, isPrimary, view), 15000)
+          const upToDate = Number(snap.data?.transcriptCachedAtMs || 0) >= Number(snap.data?.sessionUpdatedAt || 0) - 500
+          if (snap.ok && snap.data?.hasTranscript && snap.data.rawMessages?.length && upToDate) break
+          await sleep(150)
         }
-
-        const domMedia = snap.data?.domMedia || {}
-        const messages = (snap.data?.rawMessages || []).map((m) => normalizeMessage(m, domMedia)).filter(Boolean)
-        return { sessionId, isPrimary: Boolean(isPrimary), messages, source, token: snap.data?.token || null }
+        return done(viewOf(snap?.data?.rawMessages, { domMedia: snap?.data?.domMedia }), 'live', { token: snap?.data?.token || null })
       }, true)
     },
 
@@ -838,14 +1147,21 @@ export function createMuseBridge(options = {}) {
           return { connected: true, needsLogin: false, enginePref, activeEngine, error: null, unchanged: true, token: snap.data.token, isGenerating: Boolean(snap.data.hasStopButton) }
         }
         const sessions = formatSessions(snap.data?.sessions)
-        const domMedia = snap.data?.domMedia || {}
-        const messages = (snap.data?.rawMessages || []).map((m) => normalizeMessage(m, domMedia)).filter(Boolean)
+        noteSessions(sessions)
         const matchingSession = sessions.find((s) => (targetId ? s.sessionId === targetId : wantPrimary && s.isPrimary))
         const desiredPath = wantPrimary ? '/' : (targetId ? `/thread/${targetId}` : '')
         const activePath = String(snap.data?.activePath || '')
         const transcriptCachedAtMs = Number(snap.data?.transcriptCachedAtMs || 0)
+        // The page's cache only follows the chat it has open; ours may be newer.
+        const own = matchingSession ? histCache.get(matchingSession.sessionId) : null
+        const useOwn = Boolean(own && own.fetchedAt > transcriptCachedAtMs)
+        const raw = useOwn ? own.raw : snap.data?.rawMessages || []
+        if (!useOwn && matchingSession && raw.length && tail >= 40) {
+          putCache(matchingSession.sessionId, raw, Math.min(matchingSession.updatedAt, transcriptCachedAtMs), transcriptCachedAtMs)
+        }
+        const messages = viewOf(raw, { tail, domMedia: snap.data?.domMedia })
         const transcriptStale = Boolean(
-          matchingSession &&
+          matchingSession && !(useOwn && isFresh(own, matchingSession)) &&
           (
             (!snap.data?.hasTranscript && Boolean(targetId || wantPrimary)) ||
             (matchingSession.updatedAt > 0 && matchingSession.updatedAt > transcriptCachedAtMs + 1500)
@@ -1049,17 +1365,26 @@ export function createMuseBridge(options = {}) {
           }
         }
 
+        // The final message knows its cards: show options / file names
+        // instead of the bare "[Muse 交互卡片]" marker.
+        let finalNorm = null
+        if (finalMessage) {
+          finalNorm = normalizeMessage(finalMessage, {})
+          if (finalNorm?.content) latestText = finalNorm.content
+        }
         let messages = []
         if (includeMessages !== false) {
           const finalSnap = await evalWith(runner, snapshotScript(activeSessionId || '', activePrimary, { tail: 60 }), 15000)
           const finalDomMedia = finalSnap.data?.domMedia || {}
           messages = (finalSnap.data?.rawMessages || []).map((m) => normalizeMessage(m, finalDomMedia)).filter(Boolean)
-        } else if (finalMessage) {
-          const n = normalizeMessage(finalMessage, {})
-          if (n) messages = [n]
+        } else if (finalNorm) {
+          messages = [finalNorm]
         }
+        // What we hold for this chat is outdated now.
+        const held = activeSessionId && histCache.get(activeSessionId)
+        if (held) held.updatedAt = 0
         const out = {
-          ok: Boolean(latestText),
+          ok: Boolean(latestText || finalNorm?.attachments?.length),
           sessionId: activeSessionId,
           reply: latestText || null,
           messages,
@@ -1074,6 +1399,7 @@ export function createMuseBridge(options = {}) {
         try {
           await headlessBrowser.startLogin({
             onLoggedIn() {
+              clearCache() // possibly another account
               activeEngine = 'headless'
               opts?.onLoggedIn?.()
             },

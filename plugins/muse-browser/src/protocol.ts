@@ -36,6 +36,19 @@ export interface MuseMessage {
   media?: MuseMediaItem[]
   files?: { name: string; path?: string }[]
   imagesCount?: number
+  /** Files Muse produced in an interactive card (a .md report, a .pdf...): sandbox:// paths. */
+  attachments?: MuseAttachment[]
+  /** Option-picker cards: the replies Muse offers. */
+  choices?: { widgetId: string; kind: string; options: string[] }[]
+}
+
+export interface MuseAttachment {
+  kind: 'file'
+  label: string
+  name: string
+  path: string
+  mimeType: string
+  size?: number
 }
 
 export interface MuseBootstrapResult {
@@ -48,13 +61,16 @@ export interface MuseBootstrapResult {
   selectedSessionId: string | null
   messages: MuseMessage[]
   activeRunningSessionId: string | null
+  stale?: boolean
 }
 
 export interface MuseHistoryResult {
   sessionId: string
   isPrimary: boolean
   messages: MuseMessage[]
-  source: 'cache' | 'live'
+  source: 'memory' | 'cache' | 'live'
+  /** An outdated copy, shown at once; the panel refreshes it right after. */
+  stale?: boolean
 }
 
 export interface MuseSyncResult {
@@ -83,10 +99,28 @@ export interface MuseSendResult {
   error?: string
 }
 
+/** An Orca agent chat open in the target workspace (from `orca agent list`). */
+export interface DispatchChat {
+  id: string
+  agent: string
+  title: string
+  state: string
+  snippet: string
+  updatedAt: number
+}
+
 export interface OrcaDispatchTargets {
   workspaceId: string | null
   workspaceName: string | null
   workspacePath: string | null
+  /** `local`, `ssh:…` or `runtime:…` (a paired Orca server). */
+  hostId?: string | null
+  isRemote?: boolean
+  /** The workspace is on a paired Orca server: its terminals come from `muse.chats`. */
+  pairedServer?: boolean
+  /** Agent a new chat is launched with, and the ones on offer. */
+  agent?: string
+  agents?: string[]
   terminals: { id: string; title: string; agent: string }[]
 }
 
@@ -95,6 +129,10 @@ declare module 'orca' {
     'muse.bootstrap': {
       input?: { forceLive?: boolean; enginePref?: MuseEnginePref }
       output: MuseBootstrapResult
+    }
+    'muse.peek': {
+      input?: { sessionId?: string | null }
+      output: { sessions: MuseSession[]; sessionId: string | null; messages: MuseMessage[] }
     }
     'muse.setEngine': {
       input: { enginePref: MuseEnginePref }
@@ -201,16 +239,24 @@ declare module 'orca' {
       input?: Record<string, never>
       output: OrcaDispatchTargets
     }
+    'muse.chats': {
+      input: { workspaceId: string }
+      output: { chats: DispatchChat[]; environment: string | null; terminals?: { id: string; title: string; agent: string }[] }
+    }
     'muse.dispatch': {
       input: {
         text: string
         note?: string
-        mode: 'terminal' | 'chat'
+        /** chat: a new agent chat; existing: send to the open chat `chatId`. */
+        mode: 'terminal' | 'chat' | 'existing'
         terminalId?: string
+        chatId?: string
         workspaceId?: string
         workspacePath?: string
+        attachments?: MuseAttachment[]
+        agent?: string
       }
-      output: { ok: boolean }
+      output: { ok: boolean; note?: string; error?: string }
     }
   }
 

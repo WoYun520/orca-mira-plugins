@@ -800,8 +800,19 @@ export function createHeadlessBrowser(options = {}) {
 
   // Cached: the target survives in-page navigations, so /json/list is only
   // consulted when there is no connection yet or the socket failed.
-  async function ensureConnectedPage() {
-    if (page) return page
+  // Calls can come in parallel: they share one lookup (and one browser start).
+  let connecting = null
+  function ensureConnectedPage() {
+    if (page) return Promise.resolve(page)
+    if (!connecting) {
+      connecting = connectPage().finally(() => {
+        connecting = null
+      })
+    }
+    return connecting
+  }
+
+  async function connectPage() {
     page = await resolvePage()
     if (session && session.wsUrl !== page.wsUrl) session.close()
     if (!session || session.wsUrl !== page.wsUrl) session = new CdpSession(page.wsUrl, { idleCloseMs: options.cdpIdleCloseMs ?? CDP_IDLE_CLOSE_MS })

@@ -49,13 +49,22 @@ export interface MuseBridge {
     error: string | null
     sessions: MuseSession[]
   }>
-  readHistory(opts: { sessionId: string; isPrimary?: boolean; forceLive?: boolean; limit?: number; afterId?: string }): Promise<{
+  readHistory(opts: { sessionId: string; isPrimary?: boolean; forceLive?: boolean; limit?: number; afterId?: string; allowStale?: boolean }): Promise<{
     sessionId: string
     isPrimary: boolean
     messages: MuseMessage[]
-    source: 'cache' | 'live'
+    source: 'memory' | 'cache' | 'live'
+    /** An outdated copy was returned (allowStale); ask again with forceLive. */
+    stale?: boolean
     token?: string | null
   }>
+  /** What can be shown without touching the browser (memory, or the cache file). */
+  peek?(opts?: { sessionId?: string | null }): Promise<{ sessions: MuseSession[]; sessionId: string | null; messages: MuseMessage[] }>
+  /** Fetches the chats that changed, so opening them is instant. */
+  prefetch?(max?: number): Promise<number>
+  clearCache?(): void
+  /** Moves the page to a chat in the background (live updates, images). */
+  focusSession?(opts: { sessionId: string; isPrimary?: boolean }): Promise<void>
   syncSnapshot(opts?: { sessionId?: string | null; isPrimary?: boolean; token?: string | null; limit?: number }): Promise<{
     connected: boolean
     needsLogin: boolean
@@ -111,5 +120,6 @@ export interface MuseBridge {
 }
 
 export function createMuseBridge(options?: MuseBridgeOptions): MuseBridge
-export function cleanMuseText(raw: string): string
+export function cleanMuseText(raw: string, widgetTexts?: Record<string, string> | null): string
+export function extractWidgets(m: any): { texts: Record<string, string>; choices: { widgetId: string; kind: string; options: string[] }[]; attachments: import('./protocol').MuseAttachment[] }
 export function describeNoComposer(data?: { isLoggedIn?: boolean; lang?: string; path?: string; url?: string }): string
