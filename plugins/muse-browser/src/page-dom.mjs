@@ -109,6 +109,18 @@ export function isMainChatLabel(text) {
   return /^(main chat|主聊天)$/i.test(String(text || '').trim())
 }
 
+// Prefer stable semantics; a section disclosure labelled only “旁聊” is not
+// a create action. Its neighbouring labelled plus button is.
+export function findNewChatButton(doc) {
+  const direct = doc.querySelector('[data-testid="hatch-chat-compose"], button[data-action="new-chat"], button[data-action="new-side-chat"]')
+  if (direct && !direct.disabled) return direct
+  const label = /^(?:new (?:side )?(?:chat|conversation)|side chat|旁聊\s*\+?|新旁聊|新建(?:侧边)?对话|新对话|新聊天)$/i
+  return Array.from(doc.querySelectorAll('button')).find(function (b) {
+    if (b.disabled || b.getAttribute('aria-expanded') !== null) return false
+    return [b.getAttribute('aria-label'), b.getAttribute('title'), b.innerText].some(function (v) { return label.test(String(v || '').trim()) })
+  }) || null
+}
+
 // Source of all helpers above, for embedding into an in-page script.
 export const PAGE_DOM_SOURCE = [isUsableTextarea, composerRoot, looksLikeComposer, findComposer, isLoggedInDom, hasStopDom, isNonSendButton, pickSendButton, findSendButton, isMainChatLabel]
   .map(function (fn) {

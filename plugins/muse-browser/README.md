@@ -15,6 +15,12 @@
   - **对话秒开与缓存治理**：历史记录直走 `muse.ai` 只读 `chat.history` 接口、不再跳转后台页面；后台温和预取最近 20 个对话（并发 2）、本地缓存上限 40 个会话（`<dataDir>/history-cache.json`），登出或切换引擎时立即清盘；同时修复新建对话按钮定位与多对话切换串台。
   - **派发到已有对话 / 新对话 / 远程配对 Orca 与远程终端**：「派发给 Orca」菜单支持直发已有活跃 Agent 对话（`orca agent send`）、新开对话（默认 `antigravity`，记住手动切换的 Agent），并自动发现已配对远程 Orca 服务器的工作区与终端（`orca agent launch/send --environment`、`orca terminal send --environment`）；超长本地派发自动走 `0o600` 原子写防符号链接落盘到 `<Downloads>/Muse/dispatch/`。
   - **跨平台单测兼容**：全套单测在 macOS 与 Windows 均绿灯通过。
-- **日常 Chrome 原生免扩展直连与 OpenCLI v2 兼容（`v0.8.9`）**：
+- **日常 Chrome 原生免扩展直连与 OpenCLI v2 兼容（`v0.8.10`）**：
   - **macOS 原生 Apple Events (JXA) 直连**：日常 Chrome 模式在 macOS 上默认通过 Chrome 官方「允许来自 Apple 事件的 JavaScript」直接复用已登录 `muse.ai` 标签页（支持同步与异步 Promise、后台开页不抢焦点、关页自动重找），不再受 OpenCLI Chrome 扩展与 CLI 协议版本错配影响。
   - **OpenCLI 自动回退与 v2 session 兼容**：当 macOS 未开启 Apple Events JS（或处于 Windows / Linux）时自动回退至 OpenCLI，并在扩展要求命名会话（`Browser session is required`）时自动切换 `opencli browser <session> ...` 语法；若检测到 CLI v1 与扩展 v2 版本不匹配，直接给出明确升级指引。
+
+### 0.8.10 / Issue #10
+
+- 定向发送优先使用页面内会话切换，发送前核验目标路径；发送后必须观察到基线以外、正文匹配的新用户消息及其后的新助手回复。
+- DOM 兜底同样按新用户消息的位置和全部已有消息 ID 筛选，超时或页面切换明确失败；流式未结束不返回成功。
+- 新建旁聊统一使用语义选择器及中英文标签，排除仅用于折叠分组的「旁聊」按钮，并拒绝向已有会话或 Main chat 误发。

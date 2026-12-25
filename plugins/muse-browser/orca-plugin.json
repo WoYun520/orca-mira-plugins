@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "muse-browser",
   "name": "Muse (Unofficial)",
-  "version": "0.8.9",
+  "version": "0.8.10",
   "description": "非官方社区插件（与 muse.ai / Meta 无官方关联）| Unofficial community plugin (not affiliated with muse.ai or Meta). 双引擎（自动 / 日常 Chrome 免登复用 / 后台静默无头 Chrome）直连 muse.ai，不动本机 Muse.app，支持 Orca 侧栏与双栏大屏、内嵌高清视频播放、一键派发与内置 MCP；低开销优化：持久 CDP 连接、页面内等待、空闲 10 分钟自动回收无头浏览器、数据目录支持外置盘。",
   "author": {
     "name": "WoYun520",

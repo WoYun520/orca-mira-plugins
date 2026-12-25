@@ -967,7 +967,7 @@ test('new chat: no compose button means no send; still on the old thread means n
   const fresh = zhPage()
   assert.equal((await runScript(script, pageGlobals(fresh.doc, '/thread/brand-new'))).ok, true, 'a thread created by new chat is fine')
   const moved = zhPage()
-  assert.equal((await runScript(script, pageGlobals(moved.doc, '/'))).ok, true)
+  assert.equal((await runScript(script, pageGlobals(moved.doc, '/'))).error, 'WRONG_PATH', 'new-chat must never send to Main chat')
 })
 
 test('a feedback box with a "send feedback" button is neither the composer nor its send button; visibility:hidden is skipped', () => {
@@ -1336,4 +1336,55 @@ test('OpenCLI v1 CLI + v2 extension mismatch surfaces clear upgrade hint', async
     errMsg = String(err?.message || err)
   }
   assert.match(errMsg, /版本不匹配.*npm install -g @jackwener\/opencli/)
+})
+
+// Issue #10: execute the real polling program, including stale-turn guards.
+async function issue10WaitScript() {
+  let script = ''
+  const r = fakeRunner()
+  const orig = r.evaluate
+  r.evaluate = async (js) => {
+    if (js.includes('const before = new Set(')) script = js
+    return orig(js)
+  }
+  await createMuseBridge({headlessBrowser:r,enginePref:'headless',waitSegmentMs:1,waitPollMs:1,stableTicksNeeded:1}).sendMessage({sessionId:'side',text:'hi',includeMessages:false})
+  return script
+}
+async function runIssue10Wait(script, messages) {
+  const transcript = {messageIds: messages.map(m=>m.id),messagesById:Object.fromEntries(messages.map(m=>[m.id,m]))}
+  // Cache loading is independently tested; inject its deterministic result so
+  // this regression exercises the actual turn selection and completion code.
+  script = script.replace('const { transcript } = await H.load(targetId, wantPrimary, false, true);', 'const transcript = '+JSON.stringify(transcript)+';')
+  return runScript(script, pageGlobals(zhPage().doc, '/thread/side'))
+}
+test('Issue 10: directed send accepts only a reply after the newly submitted user turn', async () => {
+  const script = await issue10WaitScript()
+  const out = await runIssue10Wait(script,[{id:'a0',role:'assistant',content:'old'},{id:'u2',role:'user',content:'hi'},{id:'a2',role:'assistant',content:'fresh'}])
+  assert.equal(out.done,true)
+  assert.equal(out.text,'fresh')
+  assert.equal(out.sessionId,'side')
+})
+test('Issue 10: unchanged history and unrelated user turns never return old replies', async () => {
+  const script = await issue10WaitScript()
+  for (const raw of [[{id:'a-old-unseen',role:'assistant',content:'stale'}],[{id:'u2',role:'user',content:'different'},{id:'a2',role:'assistant',content:'stale'}]]) {
+    const out = await runIssue10Wait(script, raw)
+    assert.equal(out.done,false)
+    assert.equal(out.text,'')
+  }
+  const r=fakeRunner(); const orig=r.evaluate
+  r.evaluate=async(js)=>js.includes('const before = new Set(')?{value:{done:false,text:'partial',stable:0},page:{}}:orig(js)
+  const result=await createMuseBridge({headlessBrowser:r,enginePref:'headless',replyTimeoutMs:20}).sendMessage({sessionId:'side',text:'hi',includeMessages:false})
+  assert.equal(result.ok,false)
+  assert.equal(result.reply,null)
+  assert.ok(result.error)
+})
+
+import { findNewChatButton } from './page-dom.mjs'
+test('Issue 10: Chinese, English and semantic new-chat buttons; disclosure excluded', () => {
+  for (const attrs of [{'aria-label':'新旁聊'},{'title':'旁聊 +'},{'aria-label':'New conversation'},{'aria-label':'Side chat'},{'data-testid':'hatch-chat-compose'}]) {
+    const b=fakeEl('button', attrs)
+    assert.equal(findNewChatButton(fakeDoc([b])), b)
+  }
+  const disclosure=fakeEl('button', {'aria-expanded':'true','aria-label':'旁聊'})
+  assert.equal(findNewChatButton(fakeDoc([disclosure])),null)
 })

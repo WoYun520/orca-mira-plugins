@@ -3,7 +3,7 @@ import { writeFileAtomically } from './safe-path.mjs'
 import { basename, dirname } from 'node:path'
 import { createChromeOpenCliBrowser } from './chrome-opencli-browser.mjs'
 import { createHeadlessBrowser } from './headless-browser.mjs'
-import { PAGE_DOM_SOURCE } from './page-dom.mjs'
+import { PAGE_DOM_SOURCE, findNewChatButton } from './page-dom.mjs'
 
 const MUSE_ORIGIN = process.env.MUSE_ORIGIN || 'https://muse.ai'
 const MUSE_ORIGIN_EXACT = (() => {
@@ -774,8 +774,8 @@ export function createMuseBridge(options = {}) {
         const knownIds = (sessions || []).map((s) => s && s.session_id).filter(Boolean).map(String);
         // muse.ai keeps "New side chat" inside the side-chats panel, which
         // only mounts once the chat switcher is opened.
-        const findCompose = () => document.querySelector('[data-testid="hatch-chat-compose"]') ||
-          [...document.querySelectorAll('button')].find((b) => /^(new (side )?chat|新建(侧边)?对话|新对话|新聊天)$/i.test(String(b.getAttribute('aria-label') || '').trim()));
+        ${findNewChatButton.toString()}
+        const findCompose = () => findNewChatButton(document);
         let btn = findCompose();
         let openedPanel = false;
         if (!btn) {
@@ -798,6 +798,20 @@ export function createMuseBridge(options = {}) {
       ${PAGE_DOM_SOURCE}
       const target = ${JSON.stringify(desiredPath)};
       if (location.pathname === target) return { already: true };
+      const link = [...document.querySelectorAll('a[href]')].find((el) => el.getAttribute('href') === target);
+      if (link) { link.click(); return { clicked: true }; }
+      // Side-chat rows carry their session in React props, rather than href.
+      const row = [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].find((el) => {
+        const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+        let f = key ? el[key] : null;
+        for (let i = 0; f && i < 8; i++, f = f.return) {
+          const p = f.memoizedProps || {};
+          const candidates = [p, p.session, p.thread, p.chat];
+          if (candidates.some((v) => v && String(v.session_id || v.sessionId || v.id || '') === ${JSON.stringify(sessionId || '')})) return true;
+        }
+        return false;
+      });
+      if (row && target !== '/') { row.click(); return { clicked: true }; }
       // muse.ai's own router switches chats without reloading the page.
       const router = location.origin === ${JSON.stringify(MUSE_ORIGIN_EXACT)} && window.next && window.next.router;
       if (router && typeof router.push === 'function') {
@@ -914,7 +928,7 @@ export function createMuseBridge(options = {}) {
         ? !threadOf()
         : targetId
           ? location.pathname === '/thread/' + targetId
-          : !knownIds.has(threadOf());
+          : Boolean(threadOf()) && !knownIds.has(threadOf());
       let ta = null;
       for (let i = 0; i < 24 && !(ta && pathOk()); i++) {
         ta = pathOk() ? H.composer() : null;
@@ -922,10 +936,17 @@ export function createMuseBridge(options = {}) {
       }
       if (!pathOk()) return { ok: false, error: 'WRONG_PATH', url: location.href, path: location.pathname };
       if (!ta) return { ok: false, error: 'NO_TEXTAREA', url: location.href, path: location.pathname, lang: String(document.documentElement.lang || navigator.language || ''), isLoggedIn: H.isLoggedIn() };
-      const { transcript } = await H.load(targetId, wantPrimary, false, true);
+      const { transcript } = await H.load(targetId || threadOf(), wantPrimary, false, true);
       const ids = transcript && Array.isArray(transcript.messageIds) ? transcript.messageIds : [];
+      if (${JSON.stringify(knownIds !== null)} && (!threadOf() || knownIds.has(threadOf()))) return { ok: false, error: 'NEW_CHAT_NOT_READY' };
+      if (${JSON.stringify(knownIds !== null)} && ids.length) return { ok: false, error: 'NEW_CHAT_NOT_EMPTY' };
+      const beforeIds = ids.map(String);
+      const beforeUserIds = ids.filter((id) => transcript.messagesById[id]?.role === 'user').map(String);
       const beforeAssistantIds = [];
-      for (const id of ids.slice(-80)) { const m = transcript.messagesById && transcript.messagesById[id]; if (m && m.role !== 'user') beforeAssistantIds.push(String(m.id || m.messageId || id)); }
+      for (const id of ids) { const m = transcript.messagesById && transcript.messagesById[id]; if (m && m.role !== 'user') beforeAssistantIds.push(String(m.id || m.messageId || id)); }
+      const fingerprint = (id) => { const m = transcript?.messagesById?.[id]; return m ? String(m.content || m.text || '') : ''; };
+      const baseline = { userCount: beforeUserIds.length, assistantCount: beforeAssistantIds.length, lastUserId: beforeUserIds.at(-1) || '', lastAssistantId: beforeAssistantIds.at(-1) || '', lastUserFingerprint: fingerprint(beforeUserIds.at(-1)), lastAssistantFingerprint: fingerprint(ids.at(-1)) };
+      const beforeDomIds = [...document.querySelectorAll('[data-message-id]')].map((el) => el.getAttribute('data-message-id'));
       const dom = H.domMsgs(12).filter((m) => m.id.startsWith('assistant-msg-'));
       const beforeLastDomId = dom.length ? dom[dom.length - 1].id : '';
       // The page may have moved on while the cache was read: check again
@@ -954,14 +975,14 @@ export function createMuseBridge(options = {}) {
       let method = 'enter';
       if (sendBtn) { sendBtn.click(); method = 'button'; }
       else ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      return { ok: true, method, url: location.href, beforeAssistantIds, beforeLastDomId };
+      return { ok: true, method, url: location.href, beforeAssistantIds, beforeLastDomId, beforeIds, beforeUserIds, beforeDomIds, baseline };
     })()`
   }
 
   // Waits inside the page for the new assistant message to finish. Returns
   // after `segmentMs` at the latest so the caller can report progress and
   // keep CDP timeouts short; the caller loops until done.
-  function waitReplyScript({ beforeAssistantIds, beforeLastDomId, targetId, wantPrimary, lastText, stableTicks, segmentMs, pollMs, stableNeeded }) {
+  function waitReplyScript({ beforeIds, beforeUserIds, beforeDomIds, sentText, beforeAssistantIds, beforeLastDomId, targetId, wantPrimary, lastText, stableTicks, segmentMs, pollMs, stableNeeded }) {
     return `(async () => {
       ${PAGE_LIB}
       const before = new Set(${JSON.stringify(beforeAssistantIds || [])});
@@ -971,20 +992,32 @@ export function createMuseBridge(options = {}) {
       let last = ${JSON.stringify(lastText || '')};
       let stable = ${Number(stableTicks || 0)};
       for (;;) {
-        const m = location.pathname.match(/^\\/thread\\/([a-zA-Z0-9-]+)/);
-        const targetId = m ? m[1] : ${JSON.stringify(targetId || '')};
-        const wantPrimary = m ? false : ${JSON.stringify(Boolean(wantPrimary))};
+        const m = location.pathname.match(/^\\/thread\\/([^/]+)/);
+        const requestedId = ${JSON.stringify(targetId || '')};
+        const targetId = requestedId || (m ? m[1] : '');
+        const wantPrimary = ${JSON.stringify(Boolean(wantPrimary))};
+        if ((requestedId && (!m || m[1] !== requestedId) && !wantPrimary) || (wantPrimary && m)) return { error: 'PAGE_CHANGED' };
         const { transcript } = await H.load(targetId, wantPrimary, false, true);
-        const ids = transcript && Array.isArray(transcript.messageIds) ? transcript.messageIds.slice(-30) : [];
+        const ids = transcript && Array.isArray(transcript.messageIds) ? transcript.messageIds : [];
         const raw = ids.map((id) => transcript.messagesById[id]).filter(Boolean);
-        const newA = [...raw].reverse().find((x) => x && x.role !== 'user' && !before.has(String(x.id || x.messageId || '')));
+        const oldIds = new Set(${JSON.stringify(beforeIds || [])});
+        const oldUsers = new Set(${JSON.stringify(beforeUserIds || [])});
+        const sentText = ${JSON.stringify(sentText || '')};
+        const userIndex = raw.findIndex((x, i) => x.role === 'user' && !oldIds.has(String(ids[i])) && !oldUsers.has(String(ids[i])) && String(x.content || x.text || '').trim() === sentText);
+        const newA = userIndex < 0 ? null : raw.slice(userIndex + 1).find((x) => x.role === 'assistant' && !before.has(String(x.id || x.messageId || '')));
         let text = newA ? String(newA.content || newA.text || '') : '';
-        if (!text) {
-          const domA = [...document.querySelectorAll('[data-message-id]')].reverse().find((el) => { const id = el.getAttribute('data-message-id') || ''; return id.startsWith('assistant-msg-') && id !== beforeLastDomId && (el.innerText || '').trim().length > 0; });
-          if (domA) text = (domA.innerText || '').trim();
+        // DOM fallback must be after this exact new user turn, never any old
+        // assistant other than the last one. Some caches lag behind the UI.
+        if (!text && !newA) {
+          const oldDom = new Set(${JSON.stringify(beforeDomIds || [])});
+          const els = [...document.querySelectorAll('[data-message-id]')];
+          const ui = els.findIndex((el) => { const id = el.getAttribute('data-message-id') || ''; return id.startsWith('user-msg-') && !oldDom.has(id) && String(el.innerText || '').trim() === sentText; });
+          const domA = ui < 0 ? null : els.slice(ui + 1).find((el) => { const id = el.getAttribute('data-message-id') || ''; return id.startsWith('assistant-msg-') && !oldDom.has(id); });
+          if (domA) text = String(domA.innerText || '').trim();
         }
         const hasCard = Boolean(newA && ((Array.isArray(newA.presentations) && newA.presentations.length) || (Array.isArray(newA.widgets) && newA.widgets.length)));
         const streaming = Boolean(newA && (newA.isTextStreaming || newA.generationStatus === 'streaming' || newA.generationStatus === 'running')) || H.hasStop();
+        if (streaming) stable = 0;
         if (text && text !== last) { last = text; stable = 0; }
         else if ((text || hasCard) && !streaming) {
           stable += 1;
@@ -1357,6 +1390,10 @@ export function createMuseBridge(options = {}) {
           const w = await evalWith(
             runner,
             waitReplyScript({
+              beforeIds: sendRes.data.beforeIds,
+              beforeUserIds: sendRes.data.beforeUserIds,
+              beforeDomIds: sendRes.data.beforeDomIds,
+              sentText: cleanInput,
               beforeAssistantIds: sendRes.data.beforeAssistantIds,
               beforeLastDomId: sendRes.data.beforeLastDomId,
               targetId: activeSessionId || '',
@@ -1373,6 +1410,7 @@ export function createMuseBridge(options = {}) {
             await sleep(500)
             continue
           }
+          if (w.data.error) return { ok: false, sessionId: activeSessionId, reply: null, messages: [], error: w.data.error };
           if (w.data.sessionId && !w.data.isPrimary) {
             activeSessionId = w.data.sessionId
             activePrimary = false
@@ -1409,12 +1447,12 @@ export function createMuseBridge(options = {}) {
         const held = activeSessionId && histCache.get(activeSessionId)
         if (held) held.updatedAt = 0
         const out = {
-          ok: Boolean(latestText || finalNorm?.attachments?.length),
+          ok: Boolean(done && (latestText || finalNorm?.attachments?.length)),
           sessionId: activeSessionId,
-          reply: latestText || null,
+          reply: done ? latestText || null : null,
           messages,
         }
-        if (!out.ok) out.error = '等待 Muse 回复超时（已发送，请稍后刷新查看）'
+        if (!out.ok) out.error = '等待 Muse 回复超时：未验证到本次新用户消息及完整新回复，请检查目标会话后重试'
         return out
       })
     },
