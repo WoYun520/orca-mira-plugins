@@ -19,6 +19,63 @@
       ],
       "releases": [
         {
+          "version": "0.7.2",
+          "commit": "7c46bd739ed41daf64ffff59820ad3b71ea45e99",
+          "contentHash": "7f1050d1a967f0f184bdaba1fdb0ff0b835ef234faa95b0f2872aa877e53c1c1",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Grok Bot (Unofficial)",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Grok Bot (Unofficial)"
+            },
+            {
+              "kind": "commands",
+              "name": "打开 Grok Bot 面板 (非官方)"
+            },
+            {
+              "kind": "keybindings",
+              "name": "Mod+Shift+G",
+              "detail": "grok-bot.openPanel"
+            },
+            {
+              "kind": "customEditors",
+              "name": "Grok Bot 工作台 (非官方)",
+              "detail": ".grokchat"
+            },
+            {
+              "kind": "newFiles",
+              "name": "Grok Bot 工作台 (非官方)",
+              "detail": ".grokchat"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Grok Bot (非官方)"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "grok-bot",
+              "detail": "node -e const f=require('fs'),p=require('path'),h=require('os').homedir();const dirs=[p.join(h,'Library','Application Support','orca','plugins'),p.join(h,'.con…"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "secrets:own",
+            "workspace:read",
+            "agent:read",
+            "terminal:send",
+            "agent:launch",
+            "notifications:show"
+          ],
+          "fileTypes": [
+            "grokchat"
+          ],
+          "editorFileTypes": [
+            "grokchat"
+          ]
+        },
+        {
           "version": "0.7.1",
           "commit": "ad56e7423087ee156770a8aab697c67dab3be8b8",
           "contentHash": "8c373bb03066fae16255e641b2a2cc52035d1cfc8323032be4d00b01253991ad",
