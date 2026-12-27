@@ -2328,6 +2328,8 @@
             { accountId: bot.accountId, botId: bot.id, sessionId: bot.sessionId || '', text, files: allFiles, compose },
             { timeoutMs: 65000 }
           );
+          if (res?.error) throw res.error;
+          document.getElementById('sendFailure')?.remove();
           if (res?.engine === 'gba') state.gbaConnected = true;
           const receipt = res?.receipt;
           if (receipt && receipt.id) {
@@ -2347,7 +2349,31 @@
           const friendly = err?.code === 'APP_NOT_RUNNING'
             ? '发送附件需要 Grok Bot Anywhere，请点右上角启动后重试'
             : '发送失败，请稍后重试';
-          showToast(friendly);
+          document.getElementById('sendFailure')?.remove();
+          const bar = document.createElement('div');
+          bar.id = 'sendFailure';
+          bar.style.cssText = 'display:flex;gap:8px;align-items:center;min-width:0;padding:8px;max-width:100%;box-sizing:border-box';
+          const label = document.createElement('span');
+          label.style.cssText = 'min-width:0;flex:1;overflow-wrap:anywhere';
+          label.textContent = err?.message || friendly;
+          const retry = document.createElement('button');
+          retry.textContent = '重试';
+          retry.style.cssText = 'flex:none;white-space:nowrap';
+          retry.addEventListener('click', () => {
+            if (state.sending) return;
+            state.selectedBotId = bot.id;
+            state.multiMode = false;
+            el.composerInput.value = rawText;
+            state.files = savedFiles.slice();
+            state.contextItems = savedCtx.slice();
+            state.composeMode = compose;
+            renderHeader();
+            renderAttachments();
+            bar.remove();
+            void sendMessage();
+          });
+          bar.append(label, retry);
+          el.composerInput.parentElement.insertAdjacentElement('beforebegin', bar);
         } finally {
           state.sending = false;
           el.sendBtn.disabled = false;

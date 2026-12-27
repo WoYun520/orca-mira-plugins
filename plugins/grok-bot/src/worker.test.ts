@@ -764,3 +764,27 @@ test('v0.5.0: openWorkbench, history beforeSeq pagination, agent.state sdk.botRu
 
   await worker.deactivate()
 })
+
+ test('Issue 11: one deduplicated retry, honest SDK errors and conditional GBA fallback', async () => {
+ for (const mode of ['recover','offline','fallback','fallback-fails','uncertain']) {
+ let sends=0; let gbaSends=0; let invalidations=0; const ids:string[]=[]
+ const client:any = {
+ getMe:async()=>({}), listTranscript:async()=>({generation:0,entries:[]}),
+ async *watchBot(){},
+ sendMessage:async(args:any)=>{ sends++; ids.push(args.messageId); if(mode==='recover' && sends===2) return {messageId:'ok'};
+ throw Object.assign(new Error('failed'),{code:'SEND_UNCONFIRMED',httpStatus:mode==='uncertain'?502:401,serverCode:'unauthenticated',detail:'session expired',retrySafe:mode!=='uncertain'}) }
+ }
+ const runner:CliRunner=async(args)=>{
+ if(args[0]==='status') return {ok:mode!=='offline',data:{result:{connected:mode!=='offline'}}}
+ gbaSends++; return mode==='fallback'?{ok:true,data:{result:{receipt:{id:'gba-ok',status:'sent',replies:[{text:'ok'}]}}}}:{ok:false,code:'GBA_FAILED'}
+ }
+ const {mod}=createMockWorker(runner,{sdk:{...NO_SDK,getClient:async()=>client,invalidate(){invalidations++}}})
+ const w=await mountWorker(mod)
+ const res:any=await w.request('gba.send',{accountId:'sdk',botId:'bot-1',text:'context kept'})
+ assert.equal(sends,2); assert.equal(ids[0],ids[1]); assert.equal(invalidations,1)
+ if(mode==='recover'||mode==='fallback') assert.ok(res.receipt)
+ else {assert.equal(res.error.code,'SEND_UNCONFIRMED');assert.equal(res.error.httpStatus,mode==='uncertain'?502:401); assert.ok(res.error.message.includes('session expired'));assert.ok(!JSON.stringify(res).includes('undefined'))}
+ assert.equal(gbaSends,mode==='fallback'||mode==='fallback-fails'?1:0)
+
+ }
+ })

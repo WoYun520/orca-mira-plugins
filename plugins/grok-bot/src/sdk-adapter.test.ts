@@ -58,7 +58,7 @@ test('browser login stores the OAuth tokens in Orca secrets only; nothing is wri
   assert.deepEqual(readdirSync(dir), [], 'no file in the config folder')
   const client = await manager.getClient()
   assert.ok(client)
-  assert.deepEqual(seen, ['tok-live'])
+  assert.deepEqual(seen, ['tok-live', 'tok-live'])
   assert.equal(await manager.getClient(), client, 'client is reused while the secret is unchanged')
   await manager.clearCredentials()
   assert.equal(await manager.getClient(), null)
@@ -284,3 +284,18 @@ test('a login that completes while the legacy file is being imported wins; the f
   await worker.deactivate()
   rmSync(dir, { recursive: true, force: true })
 })
+
+ test('Issue 11: timed out login preserves credentials and rebuilds and revalidates client', async () => {
+ const { worker, secrets } = await secretsFromMockHost({[SDK_CREDENTIALS_SECRET_KEY]: JSON.stringify({accessToken:'old-valid'})})
+ const seen: string[] = []; let checks = 0
+ const manager = new SdkSessionManager({ secrets, legacyCredentialsPath:null,
+ createClient: (creds) => ({...fakeClientFactory(seen)(creds), async getMe(){ checks++; return {} }}),
+ login:{ createLogin:()=>({uuid:'u',verifier:'v',loginUrl:'https://cursor.com'}), pollLogin:async()=>{throw Object.assign(new Error('timeout'),{code:'LOGIN_TIMED_OUT'})} } })
+ const old = await manager.getClient()
+ const outcome = await new Promise(resolve=>manager.startBrowserLogin((ok,error)=>resolve({ok,error})))
+ assert.deepEqual(outcome,{ok:false,error:'LOGIN_TIMED_OUT'})
+ assert.ok(await manager.getClient() !== old)
+ assert.deepEqual(seen,['old-valid','old-valid']); assert.equal(checks,1)
+ assert.equal(JSON.parse((await secrets.get(SDK_CREDENTIALS_SECRET_KEY))!).accessToken,'old-valid')
+
+ })

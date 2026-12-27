@@ -48,7 +48,7 @@ export interface SdkClientLike {
     generation: number
     entries: TranscriptEntry[]
   }>
-  sendMessage(options: { botId: string; sessionId?: string; text: string }): Promise<{
+  sendMessage(options: { botId: string; sessionId?: string; text: string; messageId?: string }): Promise<{
     botId: string
     messageId: string
     delivery: string
@@ -440,6 +440,13 @@ export class SdkSessionManager {
     this.invalidate()
   }
 
+  async refresh(): Promise<SdkClientLike | null> {
+    this.invalidate()
+    const client = await this.getClient()
+    if (client) await client.getMe()
+    return client
+  }
+
   startBrowserLogin(onComplete: (ok: boolean, error?: string) => void): { loginUrl: string } {
     const flow = this.login.createLogin()
     void (async () => {
@@ -450,8 +457,10 @@ export class SdkSessionManager {
           refreshToken: result.refreshToken,
           selectedTeamId: typeof result.selectedTeamId === 'number' ? result.selectedTeamId : undefined,
         })
+        await this.refresh().catch(() => null)
         onComplete(true)
       } catch (err: any) {
+        await this.refresh().catch(() => null)
         onComplete(false, err?.code || err?.message || 'LOGIN_FAILED')
       }
     })()

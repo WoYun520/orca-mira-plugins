@@ -1,3 +1,4 @@
+import { safeErrorText } from './errors.mjs';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -68,10 +69,10 @@ export async function requestJSON(url,{method='POST',headers={},body,fetchImpl=f
     if(Buffer.byteLength(text)>8*1024*1024) return {ok:false,httpStatus:response.status,code:'RESPONSE_TOO_LARGE'};
     let data;
     try {data=JSON.parse(text);} catch {return {ok:false,httpStatus:response.status,code:'NON_JSON_RESPONSE'};}
-    const rawCode=typeof data?.code==='string'?data.code:typeof data?.error==='string'?data.error:'';
-    if(!response.ok) return {ok:false,httpStatus:response.status,code:/^[a-z_]{1,48}$/.test(rawCode)?rawCode:'HTTP_ERROR'};
+    const rawCode=String(data?.code || data?.error?.code || (typeof data?.error==='string'?data.error:''));
+    if(!response.ok) return {ok:false,httpStatus:response.status,code:/^[a-zA-Z0-9_.-]{1,80}$/.test(rawCode)?rawCode:'HTTP_ERROR',detail:safeErrorText(data?.detail || data?.error?.message || data?.message || '')};
     return {ok:true,httpStatus:response.status,data};
-  } catch {return {ok:false,code:'NETWORK_OR_TLS_ERROR'};}
+  } catch (err) {return {ok:false,code:err?.name==='TimeoutError'?'NETWORK_TIMEOUT':err?.name==='AbortError'?'REQUEST_ABORTED':'NETWORK_OR_TLS_ERROR'};}
 }
 
 export async function verify(options) {

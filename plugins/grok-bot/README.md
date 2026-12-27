@@ -126,3 +126,7 @@ orca plugin dev watch .
 
 - 本项目基于 **MIT License** 开源，详见 [LICENSE](./LICENSE)。
 - 内嵌的零依赖 SDK 来自 [`RongleCat/grok-bot-sdk`](https://github.com/RongleCat/grok-bot-sdk)（MIT License，保留原许可证于 [`src/vendor/grok-bot-sdk/LICENSE`](./src/vendor/grok-bot-sdk/LICENSE)）。
+
+### 0.7.2 — Issue #11
+
+保留 SDK HTTP 状态与脱敏错误摘要；一次同 messageId 自动重试；仅明确拒收且 GBA 在线时回退；发送失败保留输入并提供重试。登录结束后重建并校验 SDK client，未完成登录不覆盖旧凭据。网络结果不确定时禁止跨引擎重发。

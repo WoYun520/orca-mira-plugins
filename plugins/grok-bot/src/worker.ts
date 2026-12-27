@@ -1,3 +1,5 @@
+import { sdkErrorPayload } from './vendor/grok-bot-sdk/errors.mjs'
+import { randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { appendFile, mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises'
@@ -923,7 +925,7 @@ export function registerWorkerHandlers(
       if (flow) pendingLoginUrls.delete(flow.loginUrl)
       orca.log(ok ? 'sdk login: authorized, credentials stored in Orca secrets' : `sdk login: not completed (${error || 'unknown'})`)
       if (!isShuttingDown) {
-        orca.panels.post('sdk.authChanged', { authenticated: ok, error })
+        orca.panels.post('sdk.authChanged', { authenticated: ok, error: error || null })
       }
     })
     if (isSdkLoginUrl(flow.loginUrl)) {
@@ -1251,6 +1253,7 @@ export function registerWorkerHandlers(
     const useGba = compose || files.length > 0
     const sdkClient = !useGba ? await manager.getClient() : null
 
+    let sdkFailure: any = null
     if (sdkClient) {
       const sid = sessionId ?? botSessionById.get(botId) ?? ''
       try {
@@ -1265,7 +1268,20 @@ export function registerWorkerHandlers(
           ensureSdkWatch(sdkClient, botId, sid, cursor)
         }
 
-        const sent = await sdkClient.sendMessage({ botId, sessionId: sid, text })
+        const messageId = randomUUID()
+        let sent
+        try {
+          sent = await sdkClient.sendMessage({ botId, sessionId: sid, text, messageId })
+        } catch (err: any) {
+          // Reuse the server's deduplication key even for an uncertain network outcome.
+          const transient = err?.code === 'SEND_UNCONFIRMED' || [401,429,502,503,504].includes(err?.httpStatus)
+          if (!transient) throw err
+          manager.invalidate()
+          const fresh = await manager.getClient()
+          if (!fresh) throw err
+          await fresh.getMe().catch(() => null)
+          sent = await fresh.sendMessage({ botId, sessionId: sid, text, messageId })
+        }
         const now = Date.now()
         const receipt: GrokReceipt = {
           id: sent.messageId || `sdk-${now}`,
@@ -1295,7 +1311,12 @@ export function registerWorkerHandlers(
 
         return { receipt, engine: 'sdk' }
       } catch (err: any) {
-        orca.log(`SDK sendMessage failed (${err?.code || err?.message}), falling back to GBA`)
+        sdkFailure = err
+        orca.log(`SDK sendMessage failed ${JSON.stringify(sdkErrorPayload(err))}`)
+        // An uncertain send must never be duplicated through a different transport.
+        if (!err?.retrySafe) throw err
+        const available = await runner(['status', '--json'], 5000).catch(() => null)
+        if (!available?.ok || !available.data?.result?.connected) throw err
       }
     }
 
@@ -1306,7 +1327,7 @@ export function registerWorkerHandlers(
     if (compose) args.push('--compose')
     args.push('--json')
 
-    let res = await runner(args, 60000)
+    let res = await runner(args, 60000).catch((err) => { throw sdkFailure || err })
     // Auto-launch GBA seamlessly when user sends files/screenshots/drafts while GBA is closed
     if (!res.ok && res.code === 'APP_NOT_RUNNING') {
       try {
@@ -1324,6 +1345,7 @@ export function registerWorkerHandlers(
       }
     }
     if (!res.ok) {
+      if (sdkFailure) throw sdkFailure
       const err: any = new Error(res.code || 'SEND_FAILED')
       err.code = res.code || 'action_failed'
       throw err
@@ -1363,7 +1385,11 @@ export function registerWorkerHandlers(
       err.code = 'invalid_params'
       throw err
     }
-    return sendOne(accountId, botId, trimmed, attachFiles, Boolean(compose), sessionId)
+    try {
+      return await sendOne(accountId, botId, trimmed, attachFiles, Boolean(compose), sessionId)
+    } catch (err) {
+      return { ok: false, error: sdkErrorPayload(err), receipt: null }
+    }
   })
 
   orca.panels.handle('gba.sendMulti', async ({ targets, text, files, compose }) => {
@@ -1386,7 +1412,7 @@ export function registerWorkerHandlers(
             botId: t.botId,
             botName: t.botName || t.botId,
             receipt: null,
-            error: err?.code || err?.message || 'SEND_FAILED',
+            error: sdkErrorPayload(err).message,
           }
         }
       })

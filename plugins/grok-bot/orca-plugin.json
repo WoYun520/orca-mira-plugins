@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "grok-bot-direct",
   "name": "Grok Bot (Unofficial)",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Unofficial community plugin (not affiliated with Grok, xAI, or Cursor). Dual-engine (grok-bot-sdk direct + GBA fallback) sidebar panel, full-width workbench tab, full cloud history, real-time SSE replies, one-click Orca dispatch, and built-in MCP server. Low-overhead & hardened: 0 child processes per SDK call, keep-alive HTTP pool, compact incremental MCP payloads, encrypted secrets:own storage, and mutual-auth HMAC loopback bridge.",
   "author": {
     "name": "WoYun520",

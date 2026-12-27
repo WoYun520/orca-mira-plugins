@@ -14,7 +14,7 @@
 
 | 插件 / Plugin | Orca ID | 核心功能 / Highlights | Orca 支持 | Mirasim 支持 |
 |---|---|---|---|---|
-| **Grok Bot (Unofficial)** (`v0.7.0`) | `woyun520.grok-bot-direct` | SDK 直连（`secrets:own` 钥匙串加密存储 + HMAC 双向本地桥）+ GBA 双引擎、HTTP 长连接池、0 子进程调用、`afterSeq` 增量省 Token、SSE 实时推送、剪贴板贴图、6 工具 MCP | 侧栏 + `.grokchat` 大屏 + MCP | 原生空间应用 + 全局 MCP |
+| **Grok Bot (Unofficial)** (`v0.7.2`) | `woyun520.grok-bot-direct` | SDK 直连（`secrets:own` 钥匙串加密存储 + HMAC 双向本地桥）+ GBA 双引擎、HTTP 长连接池、0 子进程调用、`afterSeq` 增量省 Token、SSE 实时推送、剪贴板贴图、6 工具 MCP | 侧栏 + `.grokchat` 大屏 + MCP | 原生空间应用 + 全局 MCP |
 | **产物预览台** (`v0.3.0`) | `woyun520.artifact-stage` | 自动扫描项目与 AI 对话产物、打包懒加载防限流、大图 `sips` 高清快览、视频 `Blob URL` + H.264 转码、HTML Shadow DOM 安全渲染、一键发回对话改 | 侧栏 + `.artstage` 大屏 | 空间应用全能预览台（0 Token 视频/图片/HTML/MD + 系统打开） |
 | **Muse 双引擎版 (Unofficial)** (`v0.8.10`) | `woyun520.muse-browser` | 自动 / 日常 Chrome（macOS 原生 Apple Events 免扩展直连 + OpenCLI v2 兼容）/ 后台静默无头 Chrome 双引擎、交互卡片与文件附件、对话秒开（`chat.history` 只读 + 本地缓存防串台）、定向派发校验本次新消息、兼容中英文新旁聊、派发到已有/新对话与远程配对 Orca / 远程终端、持久 CDP 长连接与空闲自动回收、5 工具 MCP | 侧栏 + `.musechat` 大屏 + MCP | 空间应用联动台 + 全局 MCP（5 工具） |
 | **空间清理台** (`v0.2.0`) | `woyun520.disk-cleaner` | 🟢 放心清（纯缓存）/ 🟡 建议确认（本地大模型、旧安装包、沉睡 `node_modules`）/ 🔴 大文件 Top 40 三档分级；默认移入废纸篓防误删 + 硬路径保护 + 4 工具 MCP | 侧栏 + `.diskclean` 大屏 + 状态栏 + MCP | 空间应用体检台 + 全局 MCP（4 安全工具） |

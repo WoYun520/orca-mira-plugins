@@ -1,3 +1,4 @@
+import { sdkErrorPayload } from './vendor/grok-bot-sdk/errors.mjs'
 // Local SDK bridge: lets the stdio MCP server (a separate process started by
 // the MCP client) use the Grok Bot SDK session that lives in the plugin
 // worker, so the OAuth token never leaves the worker and never touches disk.
@@ -108,7 +109,7 @@ function readJsonBody(req, limit) {
 }
 
 function errorPayload(err) {
-  const out = { ok: false, code: String(err?.code || 'SDK_ERROR'), message: String(err?.message || err || 'SDK call failed') }
+  const out = { ok: false, ...sdkErrorPayload(err) }
   if (typeof err?.httpStatus === 'number') out.httpStatus = err.httpStatus
   return out
 }
@@ -439,7 +440,7 @@ export function createSdkBridgeClient(handle, { agent, watchAgent } = {}) {
       throw bridgeError('BRIDGE_ERROR', `sdk bridge returned HTTP ${res.statusCode}`)
     }
     if (res.statusCode !== 200 || !parsed || parsed.ok !== true) {
-      throw bridgeError(parsed?.code || 'BRIDGE_ERROR', parsed?.message || `sdk bridge returned HTTP ${res.statusCode}`, typeof parsed?.httpStatus === 'number' ? { httpStatus: parsed.httpStatus } : {})
+      throw bridgeError(parsed?.code || 'BRIDGE_ERROR', parsed?.message || `sdk bridge returned HTTP ${res.statusCode}`, { httpStatus: parsed?.httpStatus ?? null, serverCode: parsed?.serverCode || '', detail: parsed?.detail || '' })
     }
     return parsed.result
   }

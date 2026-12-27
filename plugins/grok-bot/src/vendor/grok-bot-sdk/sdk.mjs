@@ -178,12 +178,12 @@ export class GrokBotClient{
   }
   async #data(service,method,body){
     const response=await this.#rpc(service,method,body);
-    if(!response.ok)throw new SDKError('RPC_FAILED',response.httpStatus);
+    if(!response.ok)throw new SDKError('RPC_FAILED',response.httpStatus,response);
     return response.data??{};
   }
   async getMe(){
     const response=await this.#rpc('DashboardService','GetMe',{});
-    if(!response.ok||!(response.data?.authId||response.data?.userId))throw new SDKError('ACCOUNT_AUTH_FAILED',response.httpStatus);
+    if(!response.ok||!(response.data?.authId||response.data?.userId))throw new SDKError('ACCOUNT_AUTH_FAILED',response.httpStatus,response);
     return response.data;
   }
   async listBots({includeTeamAgents=true,role,addedTeamAgentsOnly}={}){
@@ -191,7 +191,7 @@ export class GrokBotClient{
     if(role!==undefined){if(typeof role!=='string')throw new SDKError('MESSAGE_INVALID');body.role=role;}
     if(addedTeamAgentsOnly!==undefined)body.addedTeamAgentsOnly=addedTeamAgentsOnly===true;
     const response=await this.#rpc('GrokBotService','ListGrokBotAgents',body);
-    if(!response.ok)throw new SDKError('RPC_FAILED',response.httpStatus);
+    if(!response.ok)throw new SDKError('RPC_FAILED',response.httpStatus,response);
     if(!Array.isArray(response.data?.agents))throw new SDKError('INVALID_ROSTER_RESPONSE');
     return {bots:response.data.agents.map(normalizeBot),truncated:response.data.truncated===true,slackConnections:objectRows(response.data.slackConnections).map(normalizeSlackConnection),teamsConnections:objectRows(response.data.teamsConnections).map(normalizeTeamsConnection)};
   }
@@ -206,10 +206,10 @@ export class GrokBotClient{
     if(richText!==undefined){if(typeof richText!=='string')throw new SDKError('MESSAGE_INVALID');extra.richText=richText;}
     if(rendersMcpElicitationForms===true)extra.rendersMcpElicitationForms=true;
     const response=await this.#rpc('GrokBotService','SendGrokBotUserMessage',{agentId:botId,text,sessionId,messageId,attachmentPaths,attachmentNames,sentAtMs:String(Date.now()),isFork:false,source:1,initiator:1,sendSource:1,...extra});
-    if(!response.ok)throw new SDKError('SEND_UNCONFIRMED',response.httpStatus);
+    if(!response.ok)throw new SDKError('SEND_UNCONFIRMED',response.httpStatus,response);
     const deliveries={1:'accepted-box',2:'accepted-temporal',3:'duplicate',GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_BOX:'accepted-box',GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL:'accepted-temporal',GROK_BOT_USER_MESSAGE_DELIVERY_DUPLICATE:'duplicate'};
     const delivery=deliveries[response.data?.delivery];
-    if(!delivery)throw new SDKError('SEND_REFUSED');
+    if(!delivery)throw new SDKError('SEND_REFUSED',response.httpStatus,{code:response.data?.code || response.data?.error?.code || 'DELIVERY_REFUSED',detail:response.data?.detail || response.data?.error?.message || ''});
     return {botId,messageId,delivery,dispatched:response.data.dispatched===true};
   }
 

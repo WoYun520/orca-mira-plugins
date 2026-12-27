@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile)
 
 const SERVER_INFO = {
   name: 'grok-bot',
-  version: '0.6.1',
+  version: '0.7.2',
 }
 
 // Shown when neither engine is usable. The SDK session lives in the plugin

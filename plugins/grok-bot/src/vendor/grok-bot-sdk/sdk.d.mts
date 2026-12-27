@@ -428,7 +428,10 @@ export interface TranscriptQuery {
 export class SDKError extends Error {
   code: string;
   httpStatus?: number;
-  constructor(code: string, httpStatus?: number);
+  serverCode: string;
+  detail: string;
+  retrySafe: boolean;
+  constructor(code: string, httpStatus?: number, response?: {code?: string; detail?: string});
 }
 export function normalizeBot(agent: CloudAvatarRecord): Bot;
 export class GrokBotClient {
